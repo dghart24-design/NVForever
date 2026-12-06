@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           gradle -p android --no-daemon --max-workers=2 :app:lintDebug :app:assembleRelease
-          tools="$ANDROID_HOME/build-tools/35.0.1"
+          tools="$ANDROID_HOME/build-tools;35.0.1"
           debug=android/app/build/outputs/apk/debug/app-debug.apk
           release=android/app/build/outputs/apk/release/app-release-unsigned.apk
           "$tools/apksigner" verify --verbose "$debug"
