@@ -44,6 +44,8 @@ public final class GameActivity extends NativeActivity {
         if (loading.blocking()) loadingHandler.postDelayed(this, 250);
     }};
     @Override public void onCreate(Bundle state) {
+        // Experimental: attempt to activate a custom Turnip/Adreno driver before native startup.
+        AdrenoDriver.tryLoadCustomDriver(this);
         String id = getIntent().getStringExtra(RestartActivity.REQUEST);
         if (id == null || !id.matches("[0-9a-f]{32}")) id = java.util.UUID.randomUUID().toString().replace("-", "");
         loading = new LoadingState(id, SystemClock.uptimeMillis());
