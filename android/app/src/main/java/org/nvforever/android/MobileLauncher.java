@@ -201,6 +201,8 @@ final class MobileLauncher {
         act(() -> {
             object("install_extracted", "path", path, "name", name);
             message("Installed mod: " + name + ". Plugin list refreshed.");
+            // Force a full state reload so the plugin list updates
+            try { state = object("state"); } catch (Exception ignored) {}
             render();
         });
     }
