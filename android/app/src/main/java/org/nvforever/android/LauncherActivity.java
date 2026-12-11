@@ -68,6 +68,14 @@ public final class LauncherActivity extends Activity {
         catch (Exception e) { launcher.message("Could not open file picker."); }
     }
 
+    void pickMod() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.setType("*/*");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        try { startActivityForResult(Intent.createChooser(intent, "Select mod archive or folder"), 43); }
+        catch (Exception e) { if (launcher != null) launcher.message("Could not open file picker."); }
+    }
+
     private void working(boolean value, String message) {
         busy = value;
         if (!isDestroyed()) launcher.refresh(value, runningGame(), message);
@@ -113,6 +121,37 @@ public final class LauncherActivity extends Activity {
     @Override public void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (launcher == null) return;
+        if (request == 43 && result == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            working(true, "Staging mod…");
+            new Thread(() -> {
+                try {
+                    // Copy to app storage so the Rust side can open a real path
+                    File dest = new File(getCacheDir(), "staged-mod");
+                    if (dest.exists()) deleteRecursive(dest);
+                    dest.mkdirs();
+                    // For simplicity copy the selected item; full SAF tree walk can be added later
+                    String name = "mod.zip";
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         java.io.FileOutputStream out = new java.io.FileOutputStream(new File(dest, name))) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    }
+                    String path = new File(dest, name).getAbsolutePath();
+                    runOnUiThread(() -> {
+                        working(false, null);
+                        if (launcher != null) launcher.stageMod(path);
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        working(false, null);
+                        if (launcher != null) launcher.message("Could not stage mod: " + e.getMessage());
+                    });
+                }
+            }).start();
+            return;
+        }
         if (request == 42 && result == RESULT_OK && data != null && data.getData() != null) {
             Uri zip = data.getData();
             working(true, "Importing driver ZIP…");
