@@ -1,29 +1,26 @@
 package org.nvforever.android;
 
 import android.content.Context;
-import android.net.Uri;
 import android.util.Log;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
-/** Experimental support for loading custom Adreno/Turnip drivers via libadrenotools.
- * Drivers are stored in app-private storage under files/custom_driver/.
- */
+/** Experimental support for loading custom Adreno/Turnip drivers via libadrenotools. */
 public final class AdrenoDriver {
     private static final String TAG = "NVFAdrenoDriver";
     private static final String DIR_NAME = "custom_driver";
     private static boolean attempted = false;
+    private static boolean hookOk = false;
+    private static String lastError = "";
 
     static {
         try {
             System.loadLibrary("adrenotools");
             Log.i(TAG, "libadrenotools loaded");
         } catch (UnsatisfiedLinkError e) {
-            Log.w(TAG, "libadrenotools not present in this build: " + e.getMessage());
+            Log.w(TAG, "libadrenotools not present: " + e.getMessage());
         }
     }
 
@@ -33,21 +30,34 @@ public final class AdrenoDriver {
 
     public static boolean isInstalled(Context context) {
         File dir = driverDir(context);
-        return dir.isDirectory() && new File(dir, "meta.json").exists();
+        return dir.isDirectory() && new File(dir, "meta.json").exists()
+                && (new File(dir, "libvulkan_freedreno.so").exists()
+                    || new File(dir, "libvulkan.so").exists());
     }
 
     public static String status(Context context) {
         if (!isInstalled(context)) return "System Vulkan driver (no custom driver installed)";
+        String name = readMetaName(context);
+        if (hookOk) return "Custom driver active: " + name;
+        if (!lastError.isEmpty()) return "Custom driver present (" + name + ") but hook failed: " + lastError;
+        return "Custom driver installed: " + name + " (hook not yet attempted)";
+    }
+
+    private static String readMetaName(Context context) {
         File meta = new File(driverDir(context), "meta.json");
-        try {
-            // Simple read of name if present; full parse optional.
-            return "Custom driver installed (" + meta.length() + " byte meta.json)";
+        try (FileInputStream in = new FileInputStream(meta)) {
+            byte[] buf = in.readAllBytes();
+            JSONObject o = new JSONObject(new String(buf, StandardCharsets.UTF_8));
+            String n = o.optString("name", "");
+            if (n.isEmpty()) n = o.optString("driverName", "Turnip");
+            String v = o.optString("version", "");
+            return v.isEmpty() ? n : n + " " + v;
         } catch (Exception e) {
-            return "Custom driver directory present";
+            return "Turnip";
         }
     }
 
-    /** Call this as early as possible in GameActivity.onCreate, before super.onCreate. */
+    /** Call as early as possible in GameActivity.onCreate, before super.onCreate. */
     public static void tryLoadCustomDriver(Context context) {
         if (attempted) return;
         attempted = true;
@@ -55,46 +65,34 @@ public final class AdrenoDriver {
             Log.i(TAG, "No custom driver installed. Using system Vulkan driver.");
             return;
         }
-        Log.i(TAG, "Custom driver found at " + driverDir(context).getAbsolutePath() + ". Hook activation pending full JNI integration.");
-        // TODO: call adrenotools_open_libvulkan via JNI once wrapper is ready.
-    }
-
-    /** Import an AdrenoTools-compatible ZIP (must contain meta.json + driver .so). */
-    public static boolean importZip(Context context, Uri zipUri) {
-        File dest = driverDir(context);
-        if (dest.exists() && !deleteRecursive(dest)) return false;
-        if (!dest.mkdirs()) return false;
-        try (InputStream in = context.getContentResolver().openInputStream(zipUri);
-             ZipInputStream zis = new ZipInputStream(in)) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                if (entry.isDirectory()) continue;
-                File out = new File(dest, new File(entry.getName()).getName()); // flatten for simplicity
-                try (FileOutputStream fos = new FileOutputStream(out)) {
-                    byte[] buf = new byte[8192];
-                    int len;
-                    while ((len = zis.read(buf)) > 0) fos.write(buf, 0, len);
-                }
-                zis.closeEntry();
-            }
-            return new File(dest, "meta.json").exists();
-        } catch (IOException e) {
-            Log.e(TAG, "Failed to import driver ZIP", e);
-            deleteRecursive(dest);
-            return false;
+        File dir = driverDir(context);
+        String so = new File(dir, "libvulkan_freedreno.so").exists()
+                ? "libvulkan_freedreno.so" : "libvulkan.so";
+        try {
+            // adrenotools_open_libvulkan(nativeLibraryDir, tmpDir, hookDir, driverName, customDriverDir, hookApp)
+            boolean ok = nativeOpenLibvulkan(
+                context.getApplicationInfo().nativeLibraryDir,
+                context.getCacheDir().getAbsolutePath(),
+                dir.getAbsolutePath(),
+                so,
+                dir.getAbsolutePath(),
+                true
+            );
+            hookOk = ok;
+            lastError = ok ? "" : "adrenotools_open_libvulkan returned false";
+            Log.i(TAG, ok ? "Custom driver hook succeeded" : "Custom driver hook failed");
+        } catch (UnsatisfiedLinkError e) {
+            hookOk = false;
+            lastError = "JNI method missing";
+            Log.w(TAG, "adrenotools JNI not available: " + e.getMessage());
+        } catch (Throwable t) {
+            hookOk = false;
+            lastError = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            Log.e(TAG, "Driver hook failed", t);
         }
     }
 
-    public static boolean clear(Context context) {
-        return deleteRecursive(driverDir(context));
-    }
-
-    private static boolean deleteRecursive(File file) {
-        if (file == null || !file.exists()) return true;
-        if (file.isDirectory()) {
-            File[] children = file.listFiles();
-            if (children != null) for (File c : children) deleteRecursive(c);
-        }
-        return file.delete();
-    }
+    private static native boolean nativeOpenLibvulkan(
+        String nativeLibDir, String tmpDir, String hookDir,
+        String driverName, String customDriverDir, boolean hookApp);
 }
