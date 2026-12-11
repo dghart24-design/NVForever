@@ -126,27 +126,47 @@ public final class LauncherActivity extends Activity {
             working(true, "Staging mod…");
             new Thread(() -> {
                 try {
-                    // Copy to app storage so the Rust side can open a real path
-                    File dest = new File(getCacheDir(), "staged-mod");
-                    if (dest.exists()) deleteRecursive(dest);
-                    dest.mkdirs();
-                    // For simplicity copy the selected item; full SAF tree walk can be added later
-                    String name = "mod.zip";
-                    try (InputStream in = getContentResolver().openInputStream(uri);
-                         java.io.FileOutputStream out = new java.io.FileOutputStream(new File(dest, name))) {
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    File extractRoot = new File(getCacheDir(), "mod-extract-" + System.currentTimeMillis());
+                    if (extractRoot.exists()) deleteRecursive(extractRoot);
+                    extractRoot.mkdirs();
+                    String displayName = "Imported Mod";
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new IOException("Could not open selected file");
+                        // Detect ZIP by magic or just try
+                        java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
+                        java.util.zip.ZipEntry entry;
+                        boolean any = false;
+                        while ((entry = zis.getNextEntry()) != null) {
+                            any = true;
+                            if (entry.isDirectory()) continue;
+                            String ename = entry.getName().replace("\\", "/");
+                            if (ename.contains("..")) continue;
+                            File outFile = new File(extractRoot, ename);
+                            outFile.getParentFile().mkdirs();
+                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                byte[] buf = new byte[8192];
+                                int n;
+                                while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                            }
+                            zis.closeEntry();
+                        }
+                        if (!any) throw new IOException("Not a ZIP archive or empty");
+                        // Use first path component as name if present
+                        File[] kids = extractRoot.listFiles();
+                        if (kids != null && kids.length == 1 && kids[0].isDirectory()) {
+                            displayName = kids[0].getName();
+                        }
                     }
-                    String path = new File(dest, name).getAbsolutePath();
+                    final String finalName = displayName;
+                    final String finalPath = extractRoot.getAbsolutePath();
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.stageMod(path);
+                        if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.message("Could not stage mod: " + e.getMessage());
+                        if (launcher != null) launcher.message("Could not extract mod: " + e.getMessage());
                     });
                 }
             }).start();
