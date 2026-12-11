@@ -218,10 +218,11 @@ public final class LauncherActivity extends Activity {
                         }
                         if (!any) throw new IOException("Archive is empty");
                         tempArc.delete();
-                        File fomodXml = new File(extractRoot, "fomod/ModuleConfig.xml");
-                        if (fomodXml.exists()) {
+                        File fomodXml = findFomodXml(extractRoot);
+                        if (fomodXml != null) {
                             try {
                                 java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
+                                if (steps.isEmpty()) throw new Exception("No install steps found in ModuleConfig.xml");
                                 final File finalRoot = extractRoot;
                                 final String finalDisplay = displayName;
                                 runOnUiThread(() -> FomodChooser.show(LauncherActivity.this, steps, chosen -> {
@@ -249,7 +250,9 @@ public final class LauncherActivity extends Activity {
                                 }));
                                 return; // dialog will finish the install
                             } catch (Exception ex) {
-                                // fall through to normal install if parse fails
+                                runOnUiThread(() -> {
+                                    if (launcher != null) launcher.message("FOMod parse failed: " + ex.getMessage() + ". Installing all files.");
+                                });
                             }
                         }
                     }
@@ -483,4 +486,23 @@ public final class LauncherActivity extends Activity {
         }
         f.delete();
     }
+
+    private File findFomodXml(File root) {
+        File direct = new File(root, "fomod/ModuleConfig.xml");
+        if (direct.exists()) return direct;
+        // Search one level down and in common places
+        File[] kids = root.listFiles();
+        if (kids != null) {
+            for (File k : kids) {
+                if (k.isDirectory()) {
+                    File nested = new File(k, "fomod/ModuleConfig.xml");
+                    if (nested.exists()) return nested;
+                    File deep = findFomodXml(k);
+                    if (deep != null) return deep;
+                }
+            }
+        }
+        return null;
+    }
+
 }
