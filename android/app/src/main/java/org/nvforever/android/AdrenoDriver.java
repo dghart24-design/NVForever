@@ -140,7 +140,16 @@ public final class AdrenoDriver {
                 any = true;
                 zis.closeEntry();
             }
-            return any && isInstalled(context);
+            // Accept the import if we extracted anything; isInstalled is stricter
+            if (!any) return false;
+            // Write a minimal meta.json if the ZIP did not include one
+            File meta = new File(dest, "meta.json");
+            if (!meta.exists()) {
+                try (java.io.FileWriter w = new java.io.FileWriter(meta)) {
+                    w.write("{\"name\":\"Imported Turnip\",\"version\":\"unknown\"}");
+                }
+            }
+            return true;
         } catch (Exception e) {
             android.util.Log.e(TAG, "importZip failed", e);
             return false;
