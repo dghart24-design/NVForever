@@ -102,7 +102,13 @@ public class FomodChooser {
                     CheckBox cb = new CheckBox(activity);
                     cb.setText(pl.name);
                     cb.setChecked(false);
-                    cb.setOnCheckedChangeListener((v, checked) -> pl.selected = checked);
+                    final Group fg = g;
+                    cb.setOnCheckedChangeListener((v, checked) -> {
+                        if (checked && fg.type != null && (fg.type.contains("ExactlyOne") || fg.type.contains("AtMostOne"))) {
+                            for (Plugin other : fg.plugins) if (other != pl) other.selected = false;
+                        }
+                        pl.selected = checked;
+                    });
                     box.addView(cb);
                 }
             }
