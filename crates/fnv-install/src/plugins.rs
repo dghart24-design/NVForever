@@ -1015,3 +1015,55 @@ mod layer_tests {
         std::fs::remove_dir_all(&t).ok();
     }
 }
+
+/// Topological sort of the plugin list so masters load before dependents.
+/// FalloutNV.esm stays first; other game masters and ESMs stay before ESPs.
+/// Unknown masters are ignored. Cycles fall back to the existing name order.
+pub fn sort_by_masters(entries: &mut [PluginEntry], resolve: impl Fn(&str) -> Option<PathBuf>) {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut masters: HashMap<String, Vec<String>> = HashMap::new();
+    for name in &names {
+        if let Some(path) = resolve(name) {
+            let mut ms = master_names(&path);
+            ms.retain(|m| names.iter().any(|n| n.eq_ignore_ascii_case(m)));
+            masters.insert(name.clone(), ms);
+        }
+    }
+    // Kahn's algorithm, stable within the existing sort_key groups
+    let mut indeg: HashMap<String, usize> = names.iter().map(|n| (n.clone(), 0)).collect();
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    for (dep, ms) in &masters {
+        for m in ms {
+            adj.entry(m.clone()).or_default().push(dep.clone());
+            *indeg.entry(dep.clone()).or_default() += 1;
+        }
+    }
+    let mut q: VecDeque<String> = names.iter().filter(|n| indeg.get(*n).copied().unwrap_or(0) == 0).cloned().collect();
+    q.make_contiguous().sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(n) = q.pop_front() {
+        if !seen.insert(n.clone()) { continue; }
+        ordered.push(n.clone());
+        if let Some(deps) = adj.get(&n) {
+            for d in deps {
+                if let Some(c) = indeg.get_mut(d) {
+                    *c = c.saturating_sub(1);
+                    if *c == 0 { q.push_back(d.clone()); }
+                }
+            }
+        }
+    }
+    // Append any leftovers (cycles) in original relative order
+    for n in &names {
+        if !seen.contains(n) { ordered.push(n.clone()); }
+    }
+    // Rebuild entries in the new order, preserving active flags
+    let mut map: HashMap<String, bool> = entries.iter().map(|e| (e.name.clone(), e.active)).collect();
+    for (i, name) in ordered.into_iter().enumerate() {
+        if i < entries.len() {
+            entries[i] = PluginEntry { name: name.clone(), active: map.remove(&name).unwrap_or(false) };
+        }
+    }
+}
