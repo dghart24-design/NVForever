@@ -197,6 +197,14 @@ final class MobileLauncher {
     }
 
     /** Called by LauncherActivity after a mod archive has been copied to a local path. */
+    void installExtracted(String path, String name) {
+        act(() -> {
+            object("install_extracted", "path", path, "name", name);
+            message("Installed mod: " + name + ". Plugin list refreshed.");
+            render();
+        });
+    }
+
     void stageMod(String path) {
         act(() -> {
             JSONObject reply = object("stage_mod", "path", path);
