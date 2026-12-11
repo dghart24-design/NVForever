@@ -25,6 +25,7 @@ enum Request {
     StageMod { path: PathBuf },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
+    SortPlugins,
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
     FetchNews,
@@ -143,6 +144,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::StageMod { path } => stage_mod(home, &path),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
+        Request::SortPlugins => sort_plugins_action(home),
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
                 return Err("Use a single line per start setting.".into());
@@ -558,4 +560,37 @@ fn discard_staged() {
             Staged::Wizard(w) => w.discard(),
         }
     }
+}
+
+fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
+    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
+        .ok_or(IMPORT_FIRST)?;
+    let mut list = plugin_list(home)?;
+    let resolve = |name: &str| -> Option<PathBuf> {
+        // Prefer mods folder, then Data
+        let mods = home.mods();
+        if let Some(p) = find_plugin(&mods, name) { return Some(p); }
+        game.data_file(name)
+    };
+    plugins::sort_by_masters(&mut list.entries, resolve);
+    let path = home.plugins_file();
+    fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
+    fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
+    Ok(json!({"sorted": list.entries.len()}))
+}
+
+fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
+    // Shallow search; full walk can be added later
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p); continue; }
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
