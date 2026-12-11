@@ -841,6 +841,12 @@ final class MobileLauncher {
             }));
         }
 
+        LinearLayout res = card("Resolution");
+        add(res, label("Render resolution (applies on next launch)", 15, text));
+        add(res, tap("1080p (native)", true, true, () -> setResolution("1080")));
+        add(res, tap("720p (better frame rate)", true, true, () -> setResolution("720")));
+        add(content, res);
+
         JSONArray rows = model.getJSONArray("rows");
         String heading = null; boolean any = false;
         for (int i = 0; i < rows.length(); i++) {
@@ -851,11 +857,6 @@ final class MobileLauncher {
             if (!group.equals(heading) && !group.isEmpty()) add(content, label(group, 17, gold));
             heading = group;
             
-        LinearLayout res = card("Resolution");
-        add(res, label("Render resolution (applies on next launch)", 15, text));
-        add(res, tap("1080p (native)", true, true, () -> setResolution("1080")));
-        add(res, tap("720p (better frame rate)", true, true, () -> setResolution("720")));
-        page.addView(res);
 LinearLayout box = card(r.getString("label"));
             String note = r.getString("note"); if (!note.isEmpty()) add(box, label(note, 14, weak));
             String value = r.getString("value"), key = r.getString("key");
