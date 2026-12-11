@@ -1067,3 +1067,107 @@ pub fn sort_by_masters(entries: &mut [PluginEntry], resolve: impl Fn(&str) -> Op
         }
     }
 }
+
+/// Reduced New Vegas masterlist: common "after" rules (plugin must load after the listed masters).
+/// Source: curated subset of widely-agreed LOOT/falloutnv rules for popular mods.
+/// Format: (plugin, must_load_after)
+const REDUCED_MASTERLIST: &[(&str, &[&str])] = &[
+    ("YUP - Base Game + All DLC.esm", &["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm", "ClassicPack.esm", "MercenaryPack.esm", "TribalPack.esm", "CaravanPack.esm"]),
+    ("YUP - NPC Fixes (Base Game + All DLC).esp", &["YUP - Base Game + All DLC.esm"]),
+    ("Unofficial Patch NVSE Plus.esp", &["FalloutNV.esm"]),
+    ("The Mod Configuration Menu.esp", &["FalloutNV.esm"]),
+    ("JIP LN NVSE Plugin.esp", &["FalloutNV.esm"]),
+    ("JohnnyGuitarNVSE.esp", &["FalloutNV.esm"]),
+    ("ShowOff xNVSE Plugin.esp", &["FalloutNV.esm"]),
+    ("kNVSE.esp", &["FalloutNV.esm"]),
+    ("AnhNVSE.esp", &["FalloutNV.esm"]),
+    ("Inventory Search.esp", &["FalloutNV.esm"]),
+    ("Better Game Performance.esp", &["FalloutNV.esm"]),
+    ("VNV - Utilities.esp", &["FalloutNV.esm"]),
+    ("VNV - Gameplay.esp", &["VNV - Utilities.esp"]),
+    ("VNV - Visuals.esp", &["VNV - Utilities.esp"]),
+    ("WMIMNV.esp", &["FalloutNV.esm"]),
+    ("WeaponModsExpanded.esp", &["FalloutNV.esm"]),
+    ("EVE FNV - ALL DLC.esp", &["FalloutNV.esm"]),
+    ("Project Nevada - Core.esm", &["FalloutNV.esm"]),
+    ("Project Nevada - Equipment.esm", &["Project Nevada - Core.esm"]),
+    ("Project Nevada - Rebalance.esp", &["Project Nevada - Core.esm"]),
+    ("Project Nevada - Cyberware.esp", &["Project Nevada - Core.esm"]),
+    ("oHUD.esm", &["FalloutNV.esm"]),
+    ("Solid Project.esm", &["FalloutNV.esm"]),
+    ("SomeguySeries.esm", &["FalloutNV.esm"]),
+    ("New Vegas Redesigned 3.esm", &["FalloutNV.esm"]),
+    ("FCOMaster.esm", &["FalloutNV.esm"]),
+    ("NevadaSkies.esm", &["FalloutNV.esm"]),
+    ("ELECTRO-CITY - CompletedWorkorders.esm", &["FalloutNV.esm"]),
+    ("AWorldOfPain(Preview).esm", &["FalloutNV.esm"]),
+    ("Momod.esm", &["FalloutNV.esm"]),
+    ("Tales from the Burning Sands.esm", &["FalloutNV.esm"]),
+    ("Domesday Book.esm", &["FalloutNV.esm"]),
+];
+
+/// Apply reduced masterlist "after" rules as additional edges, then sort.
+pub fn sort_with_masterlist(entries: &mut [PluginEntry], resolve: impl Fn(&str) -> Option<PathBuf>) {
+    // First do the normal master-based sort
+    sort_by_masters(entries, &resolve);
+    // Then re-sort with masterlist constraints injected
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    let mut extra: Vec<(String, String)> = Vec::new();
+    for (plugin, afters) in REDUCED_MASTERLIST {
+        if names.iter().any(|n| n.eq_ignore_ascii_case(plugin)) {
+            for after in *afters {
+                if names.iter().any(|n| n.eq_ignore_ascii_case(after)) {
+                    extra.push((plugin.to_string(), after.to_string()));
+                }
+            }
+        }
+    }
+    if extra.is_empty() {
+        return;
+    }
+    // Re-run topological sort with the extra edges
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let mut indeg: HashMap<String, usize> = names.iter().map(|n| (n.clone(), 0)).collect();
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    // Original masters
+    for name in &names {
+        if let Some(path) = resolve(name) {
+            for m in master_names(&path) {
+                if names.iter().any(|n| n.eq_ignore_ascii_case(&m)) {
+                    adj.entry(m).or_default().push(name.clone());
+                    *indeg.entry(name.clone()).or_default() += 1;
+                }
+            }
+        }
+    }
+    // Masterlist edges (plugin after the listed one)
+    for (plugin, after) in &extra {
+        adj.entry(after.clone()).or_default().push(plugin.clone());
+        *indeg.entry(plugin.clone()).or_default() += 1;
+    }
+    let mut q: VecDeque<String> = names.iter().filter(|n| indeg.get(*n).copied().unwrap_or(0) == 0).cloned().collect();
+    q.make_contiguous().sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(n) = q.pop_front() {
+        if !seen.insert(n.clone()) { continue; }
+        ordered.push(n.clone());
+        if let Some(deps) = adj.get(&n) {
+            for d in deps {
+                if let Some(c) = indeg.get_mut(d) {
+                    *c = c.saturating_sub(1);
+                    if *c == 0 { q.push_back(d.clone()); }
+                }
+            }
+        }
+    }
+    for n in &names {
+        if !seen.contains(n) { ordered.push(n.clone()); }
+    }
+    let mut map: HashMap<String, bool> = entries.iter().map(|e| (e.name.clone(), e.active)).collect();
+    for (i, name) in ordered.into_iter().enumerate() {
+        if i < entries.len() {
+            entries[i] = PluginEntry { name: name.clone(), active: map.remove(&name).unwrap_or(false) };
+        }
+    }
+}
