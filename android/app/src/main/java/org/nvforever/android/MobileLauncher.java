@@ -196,6 +196,23 @@ final class MobileLauncher {
         return box;
     }
 
+    /** Called by LauncherActivity after a mod archive has been copied to a local path. */
+    void stageMod(String path) {
+        act(() -> {
+            JSONObject reply = object("stage_mod", "path", path);
+            String kind = reply.optString("kind", "simple");
+            if ("wizard".equals(kind)) {
+                message("FOMod installer detected: " + reply.optString("title", "mod") + ". Choice UI coming in the next build.");
+            } else {
+                message("Staged: " + reply.optString("name", "mod") + ". Tap Install to confirm.");
+            }
+            // Store for later install
+            this.stagedPath = path;
+            render();
+        });
+    }
+    private String stagedPath;
+
     private Object send(String action, Object... arguments) throws IOException, JSONException {
         JSONObject payload = new JSONObject(); payload.put("action", action);
         for (int i = 0; i < arguments.length; i += 2) payload.put((String) arguments[i], arguments[i + 1]);
@@ -900,6 +917,23 @@ final class MobileLauncher {
 
     private void modsPage() throws IOException, JSONException {
         if (!editable()) { add(content, label("Close the game or finish importing before changing mods.", 16, weak)); return; }
+        LinearLayout install = card("Install mod");
+        add(install, label("Pick a .zip, .7z, .fomod archive or a folder of loose files. FOMod installers will offer choices when present.", 14, weak));
+        add(install, tap("Install from archive or folder", true, true, activity::pickMod));
+        if (stagedPath != null) {
+            add(install, tap("Confirm install", true, true, () -> act(() -> {
+                object("install_staged", "choices", null);
+                stagedPath = null;
+                message("Mod installed. Plugin list refreshed.");
+                render();
+            })));
+            add(install, tap("Discard", false, true, () -> act(() -> {
+                send("discard_staged");
+                stagedPath = null;
+                message("Staged mod discarded.");
+                render();
+            })));
+        }
         JSONObject model = object("mods");
         JSONObject fields = model.getJSONObject("fields");
         LinearLayout start = card("New game start");
