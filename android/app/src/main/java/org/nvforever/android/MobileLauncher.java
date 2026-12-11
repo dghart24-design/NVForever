@@ -957,6 +957,11 @@ final class MobileLauncher {
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));
+        add(plugins, tap("Sort load order", false, haveGame, () -> act(() -> {
+            send("sort_plugins");
+            message("Load order sorted (masters before dependents).");
+            renderHere();
+        })));
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i); String name = item.getString("name");
             boolean base = "FalloutNV.esm".equalsIgnoreCase(name);
