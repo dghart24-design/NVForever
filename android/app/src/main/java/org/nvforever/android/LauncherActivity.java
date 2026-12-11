@@ -135,6 +135,17 @@ public final class LauncherActivity extends Activity {
                     if (extractRoot.exists()) deleteRecursive(extractRoot);
                     extractRoot.mkdirs();
                     String displayName = "Imported Mod";
+                    try {
+                        String last = uri.getLastPathSegment();
+                        if (last != null && !last.isEmpty()) {
+                            int slash = last.lastIndexOf('/');
+                            if (slash >= 0) last = last.substring(slash + 1);
+                            int dot = last.lastIndexOf('.');
+                            if (dot > 0) last = last.substring(0, dot);
+                            last = last.replaceAll("[^A-Za-z0-9 _-]", "").trim();
+                            if (!last.isEmpty()) displayName = last;
+                        }
+                    } catch (Exception ignored) {}
                     File tempArc = new File(getCacheDir(), "mod-src-" + System.currentTimeMillis());
                     try (InputStream raw = getContentResolver().openInputStream(uri);
                          java.io.FileOutputStream fos = new java.io.FileOutputStream(tempArc)) {
@@ -275,8 +286,10 @@ public final class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     working(false, null);
                     if (launcher != null) {
-                        if (finalOk) launcher.message("Driver imported.");
-                        else launcher.message("Driver import failed" + (finalErr.isEmpty() ? "." : ": " + finalErr));
+                        if (finalOk) {
+                            launcher.message("Driver imported. Status updated.");
+                            launcher.refresh(false, false, null);
+                        } else launcher.message("Driver import failed" + (finalErr.isEmpty() ? "." : ": " + finalErr));
                     }
                 });
             }).start();
