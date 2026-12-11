@@ -5,7 +5,7 @@ use fnv_install::{ini_get, ini_pairs, ini_set, plugins, EngineHome, GameInstall}
 use nvf_settings_layout::menu;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use nvf_settings_layout::MOBILE_TAB;
@@ -22,6 +22,9 @@ enum Request {
     SaveSettings { edits: BTreeMap<String, String> },
     Mods,
     Plugin { name: String, change: PluginChange },
+    StageMod { path: PathBuf },
+    InstallStaged { choices: Option<String> },
+    DiscardStaged,
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
     FetchNews,
@@ -137,6 +140,9 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
+        Request::StageMod { path } => stage_mod(home, &path),
+        Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
+        Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
                 return Err("Use a single line per start setting.".into());
@@ -489,3 +495,67 @@ fn control(row: &catalog::Row, value: &str, home: &Path) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+use std::sync::Mutex;
+use crate::fomod::{self, Staged, FactsInput};
+
+static STAGED: Mutex<Option<Staged>> = Mutex::new(None);
+
+fn stage_mod(home: &EngineHome, path: &Path) -> Result<Value, String> {
+    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
+        .ok_or(IMPORT_FIRST)?;
+    let mut active = HashSet::new();
+    let mut present = HashSet::new();
+    if let Ok(list) = plugin_list(home) {
+        for p in list.entries {
+            present.insert(p.name.clone());
+            if p.active { active.insert(p.name); }
+        }
+    }
+    let facts = FactsInput { active, present, paths: HashSet::new() };
+    let staged = fomod::stage(path, facts)?;
+    let summary = summarize_staged(&staged);
+    *STAGED.lock().unwrap() = Some(staged);
+    Ok(summary)
+}
+
+fn summarize_staged(staged: &Staged) -> Value {
+    match staged {
+        Staged::Tree { name, .. } => json!({"kind": "simple", "name": name, "note": "Loose files or simple archive. Confirm to install."}),
+        Staged::Plan(plan) => json!({"kind": "simple", "name": plan.name, "note": "Ready to install."}),
+        Staged::Wizard(w) => {
+            // Minimal description; full step list can be expanded later
+            json!({"kind": "wizard", "title": w.title, "folder": w.folder_name, "note": w.note, "steps": []})
+        }
+        Staged::ChooseRoot { name, roots, .. } => json!({"kind": "choose_root", "name": name, "roots": roots.len()}),
+    }
+}
+
+fn install_staged(home: &EngineHome, choices: Option<&str>) -> Result<Value, String> {
+    let mut guard = STAGED.lock().unwrap();
+    let staged = guard.take().ok_or("No mod is staged. Pick an archive or folder first.")?;
+    let mods = home.mods();
+    std::fs::create_dir_all(&mods).map_err(|e| e.to_string())?;
+    let result = match staged {
+        Staged::Tree { name, from, .. } => fomod::place_tree(&mods, &name, &from),
+        Staged::Plan(plan) => fomod::place_plan(&mods, &plan),
+        Staged::Wizard(mut w) => {
+            if let Some(text) = choices {
+                w.apply_choices(text);
+            }
+            w.install(&mods)
+        }
+        Staged::ChooseRoot { .. } => Err("Multiple possible roots; pick one first (not yet supported on Android).".into()),
+    };
+    result.map(|msg| json!({"installed": msg}))
+}
+
+fn discard_staged() {
+    if let Some(staged) = STAGED.lock().unwrap().take() {
+        match staged {
+            Staged::Tree { temp, .. } | Staged::ChooseRoot { temp, .. } => fomod::discard(&temp),
+            Staged::Plan(p) => fomod::discard(&p.temp),
+            Staged::Wizard(w) => w.discard(),
+        }
+    }
+}
