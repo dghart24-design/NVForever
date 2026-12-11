@@ -572,7 +572,7 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
         if let Some(p) = find_plugin(&mods, name) { return Some(p); }
         game.data_file(name)
     };
-    plugins::sort_by_masters(&mut list.entries, resolve);
+    plugins::sort_with_masterlist(&mut list.entries, resolve);
     let path = home.plugins_file();
     fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
     fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
