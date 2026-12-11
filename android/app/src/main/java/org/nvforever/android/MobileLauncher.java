@@ -850,7 +850,13 @@ final class MobileLauncher {
             String group = r.isNull("heading") ? "" : r.getString("heading");
             if (!group.equals(heading) && !group.isEmpty()) add(content, label(group, 17, gold));
             heading = group;
-            LinearLayout box = card(r.getString("label"));
+            
+        LinearLayout res = card("Resolution");
+        add(res, label("Render resolution (applies on next launch)", 15, text));
+        add(res, tap("1080p (native)", true, true, () -> setResolution("1080")));
+        add(res, tap("720p (better frame rate)", true, true, () -> setResolution("720")));
+        page.addView(res);
+LinearLayout box = card(r.getString("label"));
             String note = r.getString("note"); if (!note.isEmpty()) add(box, label(note, 14, weak));
             String value = r.getString("value"), key = r.getString("key");
             boolean canEdit = editable() && r.isNull("reason") && !r.getBoolean("readOnly");
@@ -991,5 +997,13 @@ final class MobileLauncher {
     private void act(Action action) {
         try { action.run(); }
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
+    }
+
+    void setResolution(String res) {
+        act(() -> {
+            object("set_setting", "key", "mobile-resolution", "value", res);
+            message("Resolution set to " + res + "p. Restart the game to apply.");
+            render();
+        });
     }
 }
