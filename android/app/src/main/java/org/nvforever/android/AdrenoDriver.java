@@ -49,8 +49,8 @@ public final class AdrenoDriver {
         try (FileInputStream in = new FileInputStream(meta)) {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
             byte[] tmp = new byte[4096];
-            int n;
-            while ((n = in.read(tmp)) > 0) bos.write(tmp, 0, n);
+            int read;
+            while ((read = in.read(tmp)) > 0) bos.write(tmp, 0, read);
             byte[] buf = bos.toByteArray();
             JSONObject o = new JSONObject(new String(buf, StandardCharsets.UTF_8));
             String n = o.optString("name", "");
