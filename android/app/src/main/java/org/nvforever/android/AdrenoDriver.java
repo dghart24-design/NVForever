@@ -111,4 +111,35 @@ public final class AdrenoDriver {
         }
         return f.delete();
     }
+
+    public static boolean importZip(Context context, android.net.Uri zip) {
+        if (zip == null) return false;
+        File dest = driverDir(context);
+        if (dest.exists()) deleteRecursive(dest);
+        dest.mkdirs();
+        try (java.io.InputStream raw = context.getContentResolver().openInputStream(zip);
+             java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(raw)) {
+            if (raw == null) return false;
+            java.util.zip.ZipEntry entry;
+            boolean any = false;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (entry.isDirectory()) continue;
+                String name = entry.getName().replace("\\", "/");
+                if (name.contains("..")) continue;
+                // Keep only the last path component for simplicity, or preserve structure
+                File out = new File(dest, new File(name).getName());
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                }
+                any = true;
+                zis.closeEntry();
+            }
+            return any && isInstalled(context);
+        } catch (Exception e) {
+            android.util.Log.e(TAG, "importZip failed", e);
+            return false;
+        }
+    }
 }
