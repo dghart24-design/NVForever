@@ -18,6 +18,7 @@ public final class AdrenoDriver {
     static {
         try {
             System.loadLibrary("adrenotools");
+            System.loadLibrary("adreno_jni");
             Log.i(TAG, "libadrenotools loaded");
         } catch (UnsatisfiedLinkError e) {
             Log.w(TAG, "libadrenotools not present: " + e.getMessage());
