@@ -135,13 +135,20 @@ public final class LauncherActivity extends Activity {
                     if (extractRoot.exists()) deleteRecursive(extractRoot);
                     extractRoot.mkdirs();
                     String displayName = "Imported Mod";
-                    try (InputStream raw = getContentResolver().openInputStream(uri)) {
+                    File tempArc = new File(getCacheDir(), "mod-src-" + System.currentTimeMillis());
+                    try (InputStream raw = getContentResolver().openInputStream(uri);
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tempArc)) {
                         if (raw == null) throw new IOException("Could not open selected file");
-                        // Peek magic
-                        byte[] magic = new byte[8];
-                        int mread = raw.read(magic);
-                        java.io.PushbackInputStream in = new java.io.PushbackInputStream(raw, 8);
-                        if (mread > 0) in.unread(magic, 0, mread);
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = raw.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    byte[] magic = new byte[8];
+                    int mread = 0;
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
+                        mread = fis.read(magic);
+                    }
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
                         String lower = "";
                         try { lower = getContentResolver().getType(uri) != null ? "" : ""; } catch (Exception ignored) {}
                         boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
@@ -199,6 +206,7 @@ public final class LauncherActivity extends Activity {
                             throw new IOException("Unsupported archive type (need ZIP, 7z, or RAR)");
                         }
                         if (!any) throw new IOException("Archive is empty");
+                        tempArc.delete();
                         File fomodXml = new File(extractRoot, "fomod/ModuleConfig.xml");
                         if (fomodXml.exists()) {
                             try {
