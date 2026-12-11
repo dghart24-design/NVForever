@@ -23,6 +23,7 @@ enum Request {
     Mods,
     Plugin { name: String, change: PluginChange },
     StageMod { path: PathBuf },
+    InstallExtracted { path: PathBuf, name: String },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -142,6 +143,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             Ok(Value::Null)
         }
         Request::StageMod { path } => stage_mod(home, &path),
+        Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -539,4 +541,34 @@ fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value, String> {
+    if !src.is_dir() {
+        return Err("Extracted path is not a directory.".into());
+    }
+    let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
+    let clean = if clean.is_empty() { "Imported Mod".to_string() } else { clean };
+    let dest = home.mods().join(&clean);
+    if dest.exists() {
+        return Err(format!("A mod named '{clean}' already exists."));
+    }
+    std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
+    copy_dir_recursive(src, &dest).map_err(|e| e.to_string())?;
+    Ok(json!({"installed": clean, "path": dest}))
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
