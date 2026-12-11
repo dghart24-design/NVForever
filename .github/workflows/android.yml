@@ -51,6 +51,12 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/native-libs/arm64-v8a"
           cp build/libadrenotools.so "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" || true
           find build -name "*.so" -exec cp {} "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" \; || true
+          # Compile the JNI wrapper that exports nativeOpenLibvulkan
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
+            --target=aarch64-linux-android29 \
+            -shared -fPIC -llog -ldl \
+            -o "$GITHUB_WORKSPACE/native-libs/arm64-v8a/libadreno_jni.so" \
+            "$GITHUB_WORKSPACE/android/app/src/main/jni/adreno_jni.c"
           ls -la "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" || true
       - name: Verified Gradle 8.11.1
         shell: bash
