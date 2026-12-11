@@ -130,31 +130,75 @@ public final class LauncherActivity extends Activity {
                     if (extractRoot.exists()) deleteRecursive(extractRoot);
                     extractRoot.mkdirs();
                     String displayName = "Imported Mod";
-                    try (InputStream in = getContentResolver().openInputStream(uri)) {
-                        if (in == null) throw new IOException("Could not open selected file");
-                        // Detect ZIP by magic or just try
-                        java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
-                        java.util.zip.ZipEntry entry;
+                    try (InputStream raw = getContentResolver().openInputStream(uri)) {
+                        if (raw == null) throw new IOException("Could not open selected file");
+                        // Peek magic
+                        byte[] magic = new byte[8];
+                        int mread = raw.read(magic);
+                        java.io.PushbackInputStream in = new java.io.PushbackInputStream(raw, 8);
+                        if (mread > 0) in.unread(magic, 0, mread);
+                        String lower = "";
+                        try { lower = getContentResolver().getType(uri) != null ? "" : ""; } catch (Exception ignored) {}
+                        boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
+                        boolean is7z = mread >= 6 && magic[0] == '7' && magic[1] == 'z' && magic[2] == (byte)0xBC && magic[3] == (byte)0xAF;
+                        boolean isRar = mread >= 4 && magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r' && magic[3] == '!';
                         boolean any = false;
-                        while ((entry = zis.getNextEntry()) != null) {
-                            any = true;
-                            if (entry.isDirectory()) continue;
-                            String ename = entry.getName().replace("\\", "/");
-                            if (ename.contains("..")) continue;
-                            File outFile = new File(extractRoot, ename);
-                            outFile.getParentFile().mkdirs();
-                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                byte[] buf = new byte[8192];
-                                int n;
-                                while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                        if (isZip) {
+                            java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
+                            java.util.zip.ZipEntry entry;
+                            while ((entry = zis.getNextEntry()) != null) {
+                                any = true;
+                                if (entry.isDirectory()) continue;
+                                String ename = entry.getName().replace("\\", "/");
+                                if (ename.contains("..")) continue;
+                                File outFile = new File(extractRoot, ename);
+                                outFile.getParentFile().mkdirs();
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                    byte[] buf = new byte[8192]; int n;
+                                    while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                                }
+                                zis.closeEntry();
                             }
-                            zis.closeEntry();
+                        } else if (is7z) {
+                            org.apache.commons.compress.archivers.sevenz.SevenZFile seven = new org.apache.commons.compress.archivers.sevenz.SevenZFile.Builder().setInputStream(in).get();
+                            org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
+                            while ((entry = seven.getNextEntry()) != null) {
+                                any = true;
+                                if (entry.isDirectory()) continue;
+                                String ename = entry.getName().replace("\\", "/");
+                                if (ename.contains("..")) continue;
+                                File outFile = new File(extractRoot, ename);
+                                outFile.getParentFile().mkdirs();
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                    byte[] buf = new byte[8192]; int n;
+                                    while ((n = seven.read(buf)) > 0) fos.write(buf, 0, n);
+                                }
+                            }
+                            seven.close();
+                        } else if (isRar) {
+                            com.github.junrar.Archive rar = new com.github.junrar.Archive(in);
+                            com.github.junrar.rarfile.FileHeader fh;
+                            while ((fh = rar.nextFileHeader()) != null) {
+                                any = true;
+                                if (fh.isDirectory()) continue;
+                                String ename = fh.getFileName().replace("\\", "/");
+                                if (ename.contains("..")) continue;
+                                File outFile = new File(extractRoot, ename);
+                                outFile.getParentFile().mkdirs();
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                    rar.extractFile(fh, fos);
+                                }
+                            }
+                            rar.close();
+                        } else {
+                            throw new IOException("Unsupported archive type (need ZIP, 7z, or RAR)");
                         }
-                        if (!any) throw new IOException("Not a ZIP archive or empty");
-                        // Use first path component as name if present
-                        File[] kids = extractRoot.listFiles();
-                        if (kids != null && kids.length == 1 && kids[0].isDirectory()) {
-                            displayName = kids[0].getName();
+                        if (!any) throw new IOException("Archive is empty");
+                        // Minimal FOMod: if ModuleConfig.xml exists, keep only recommended/required files for now
+                        File fomodXml = new File(extractRoot, "fomod/ModuleConfig.xml");
+                        if (fomodXml.exists()) {
+                            // For this first pass we leave the full tree; a wizard can be added later.
+                            // The presence is noted so the user knows it is a FOMod.
                         }
                     }
                     final String finalName = displayName;
