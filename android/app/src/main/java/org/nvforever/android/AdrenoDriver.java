@@ -31,9 +31,15 @@ public final class AdrenoDriver {
 
     public static boolean isInstalled(Context context) {
         File dir = driverDir(context);
-        return dir.isDirectory() && new File(dir, "meta.json").exists()
-                && (new File(dir, "libvulkan_freedreno.so").exists()
-                    || new File(dir, "libvulkan.so").exists());
+        if (!dir.isDirectory()) return false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        boolean hasSo = false;
+        for (File f : files) {
+            String n = f.getName().toLowerCase();
+            if (n.endsWith(".so")) hasSo = true;
+        }
+        return hasSo;
     }
 
     public static String status(Context context) {
