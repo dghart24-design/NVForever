@@ -200,7 +200,7 @@ final class MobileLauncher {
     void installExtracted(String path, String name) {
         act(() -> {
             object("install_extracted", "path", path, "name", name);
-            message("Installed mod: " + name + ". Plugin list refreshed.");
+            message("Installed mod: " + name + ". Scroll down to see plugins.");
             // Force a full state reload so the plugin list updates
             try { state = object("state"); } catch (Exception ignored) {}
             render();
@@ -805,6 +805,7 @@ final class MobileLauncher {
     }
 
     private void settingsPage() throws IOException, JSONException {
+        try {
         JSONObject model = object("settings", "edits", edits);
         LinearLayout tabs = row();
         HorizontalScrollView tabBar = horizontal(tabs); add(content, tabBar);
@@ -1000,6 +1001,9 @@ LinearLayout box = card(r.getString("label"));
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
     }
 
+        } catch (Exception e) {
+            add(content, label("Settings failed to load: " + e.getMessage(), 15, text));
+        }
     void setResolution(String res) {
         act(() -> {
             object("set_setting", "key", "mobile-resolution", "value", res);
