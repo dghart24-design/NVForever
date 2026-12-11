@@ -96,4 +96,19 @@ public final class AdrenoDriver {
     private static native boolean nativeOpenLibvulkan(
         String nativeLibDir, String tmpDir, String hookDir,
         String driverName, String customDriverDir, boolean hookApp);
+
+    public static boolean clear(Context context) {
+        File dir = driverDir(context);
+        if (!dir.exists()) return true;
+        return deleteRecursive(dir);
+    }
+
+    private static boolean deleteRecursive(File f) {
+        if (f == null || !f.exists()) return true;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRecursive(k);
+        }
+        return f.delete();
+    }
 }
