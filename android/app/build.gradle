@@ -78,3 +78,9 @@ tasks.configureEach {
             || name.startsWith('lint')
             || (name.startsWith('generate') && name.contains('Lint'))) dependsOn(stageLegalAssets)
 }
+
+dependencies {
+    // Pure-Java archive support for mobile mod installs
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'com.github.junrar:junrar:7.5.5'
+}
