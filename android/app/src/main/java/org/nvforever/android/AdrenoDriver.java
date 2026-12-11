@@ -47,7 +47,11 @@ public final class AdrenoDriver {
     private static String readMetaName(Context context) {
         File meta = new File(driverDir(context), "meta.json");
         try (FileInputStream in = new FileInputStream(meta)) {
-            byte[] buf = in.readAllBytes();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] tmp = new byte[4096];
+            int n;
+            while ((n = in.read(tmp)) > 0) bos.write(tmp, 0, n);
+            byte[] buf = bos.toByteArray();
             JSONObject o = new JSONObject(new String(buf, StandardCharsets.UTF_8));
             String n = o.optString("name", "");
             if (n.isEmpty()) n = o.optString("driverName", "Turnip");
