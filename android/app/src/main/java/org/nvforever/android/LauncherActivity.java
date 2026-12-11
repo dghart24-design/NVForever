@@ -194,11 +194,39 @@ public final class LauncherActivity extends Activity {
                             throw new IOException("Unsupported archive type (need ZIP, 7z, or RAR)");
                         }
                         if (!any) throw new IOException("Archive is empty");
-                        // Minimal FOMod: if ModuleConfig.xml exists, keep only recommended/required files for now
                         File fomodXml = new File(extractRoot, "fomod/ModuleConfig.xml");
                         if (fomodXml.exists()) {
-                            // For this first pass we leave the full tree; a wizard can be added later.
-                            // The presence is noted so the user knows it is a FOMod.
+                            try {
+                                java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
+                                final File finalRoot = extractRoot;
+                                final String finalDisplay = displayName;
+                                runOnUiThread(() -> FomodChooser.show(LauncherActivity.this, steps, chosen -> {
+                                    // Build a filtered tree containing only the selected plugins' files
+                                    File filtered = new File(getCacheDir(), "fomod-selected-" + System.currentTimeMillis());
+                                    filtered.mkdirs();
+                                    try {
+                                        for (FomodChooser.Plugin pl : chosen) {
+                                            for (String f : pl.files) copyRelative(finalRoot, filtered, f);
+                                            for (String f : pl.folders) copyRelative(finalRoot, filtered, f);
+                                        }
+                                        // Also copy any loose plugins at the root of the extract that are not under fomod/
+                                        File[] kids = finalRoot.listFiles();
+                                        if (kids != null) {
+                                            for (File k : kids) {
+                                                if (k.isFile() && (k.getName().toLowerCase().endsWith(".esp") || k.getName().toLowerCase().endsWith(".esm"))) {
+                                                    java.nio.file.Files.copy(k.toPath(), new File(filtered, k.getName()).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                                                }
+                                            }
+                                        }
+                                        if (launcher != null) launcher.installExtracted(filtered.getAbsolutePath(), finalDisplay);
+                                    } catch (Exception ex) {
+                                        if (launcher != null) launcher.message("FOMod install failed: " + ex.getMessage());
+                                    }
+                                }));
+                                return; // dialog will finish the install
+                            } catch (Exception ex) {
+                                // fall through to normal install if parse fails
+                            }
                         }
                     }
                     final String finalName = displayName;
@@ -370,6 +398,29 @@ public final class LauncherActivity extends Activity {
         } else try (InputStream in = getAssets().open(asset); FileOutputStream out = new FileOutputStream(target)) {
             byte[] buffer = new byte[65536]; int n;
             while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+        }
+    }
+
+    private void copyRelative(File srcRoot, File destRoot, String rel) throws java.io.IOException {
+        if (rel == null || rel.contains("..")) return;
+        File src = new File(srcRoot, rel);
+        if (!src.exists()) return;
+        File dest = new File(destRoot, rel);
+        if (src.isDirectory()) {
+            copyDir(src, dest);
+        } else {
+            dest.getParentFile().mkdirs();
+            java.nio.file.Files.copy(src.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+    private void copyDir(File src, File dest) throws java.io.IOException {
+        dest.mkdirs();
+        File[] kids = src.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            File to = new File(dest, k.getName());
+            if (k.isDirectory()) copyDir(k, to);
+            else java.nio.file.Files.copy(k.toPath(), to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
     }
 }
