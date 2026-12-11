@@ -957,9 +957,9 @@ final class MobileLauncher {
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));
-        add(plugins, tap("Sort load order", false, haveGame, () -> act(() -> {
+        add(plugins, tap("Sort with community rules", false, haveGame, () -> act(() -> {
             send("sort_plugins");
-            message("Load order sorted (masters before dependents).");
+            message("Load order sorted with community rules.");
             renderHere();
         })));
         for (int i = 0; i < items.length(); i++) {
