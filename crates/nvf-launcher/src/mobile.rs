@@ -27,6 +27,7 @@ enum Request {
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
+    SetSetting { key: String, value: String },
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
     FetchNews,
@@ -147,6 +148,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
+        Request::SetSetting { key, value } => set_setting(home, &key, &value),
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
                 return Err("Use a single line per start setting.".into());
@@ -571,4 +573,21 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, String> {
+    // Minimal: write into the config ini under a [Mobile] section
+    let path = home.config_file();
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    let line = format!("{}={}", key, value);
+    if text.contains(key) {
+        // replace existing
+        text = text.lines().map(|l| if l.starts_with(key) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
+    } else {
+        if !text.ends_with('\n') && !text.is_empty() { text.push('\n'); }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(json!({"ok": true, "key": key, "value": value}))
 }
