@@ -62,7 +62,7 @@ public final class LauncherActivity extends Activity {
 
     void pickDriverZip() {
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-        intent.setType("application/zip");
+        intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         try { startActivityForResult(Intent.createChooser(intent, "Select AdrenoTools / Turnip ZIP"), 42); }
         catch (Exception e) { launcher.message("Could not open file picker."); }
@@ -121,8 +121,13 @@ public final class LauncherActivity extends Activity {
     @Override public void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (launcher == null) return;
-        if (request == 43 && result == RESULT_OK && data != null && data.getData() != null) {
+        if (request == 43) {
+            if (result != RESULT_OK || data == null || data.getData() == null) {
+                if (launcher != null) launcher.message("Mod selection cancelled or empty.");
+                return;
+            }
             Uri uri = data.getData();
+            try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
             working(true, "Staging mod…");
             new Thread(() -> {
                 try {
@@ -244,7 +249,32 @@ public final class LauncherActivity extends Activity {
             }).start();
             return;
         }
-        if (request == 42 && result == RESULT_OK && data != null && data.getData() != null) {
+        if (request == 42) {
+            if (result != RESULT_OK || data == null || data.getData() == null) {
+                if (launcher != null) launcher.message("Driver selection cancelled or empty.");
+                return;
+            }
+            Uri zip = data.getData();
+            try { getContentResolver().takePersistableUriPermission(zip, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
+            working(true, "Importing driver ZIP…");
+            new Thread(() -> {
+                boolean ok = false;
+                String err = "";
+                try { ok = AdrenoDriver.importZip(this, zip); }
+                catch (Throwable t) { err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage(); }
+                final boolean finalOk = ok;
+                final String finalErr = err;
+                runOnUiThread(() -> {
+                    working(false, null);
+                    if (launcher != null) {
+                        if (finalOk) launcher.message("Driver imported.");
+                        else launcher.message("Driver import failed" + (finalErr.isEmpty() ? "." : ": " + finalErr));
+                    }
+                });
+            }).start();
+            return;
+        }
+        if (false && request == 42 && result == RESULT_OK && data != null && data.getData() != null) {
             Uri zip = data.getData();
             working(true, "Importing driver ZIP…");
             new Thread(() -> {
