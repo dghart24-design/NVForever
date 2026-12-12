@@ -805,7 +805,6 @@ final class MobileLauncher {
     }
 
     private void settingsPage() throws IOException, JSONException {
-        try {
         JSONObject model = object("settings", "edits", edits);
         LinearLayout tabs = row();
         HorizontalScrollView tabBar = horizontal(tabs); add(content, tabBar);
@@ -1000,11 +999,7 @@ LinearLayout box = card(r.getString("label"));
         try { action.run(); }
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
     }
-
-        } catch (Exception e) {
-            add(content, label("Settings failed to load: " + e.getMessage(), 15, text));
-        }
-    void setResolution(String res) {
+void setResolution(String res) {
         act(() -> {
             object("set_setting", "key", "mobile-resolution", "value", res);
             message("Resolution set to " + res + "p. Restart the game to apply.");
