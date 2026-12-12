@@ -72,8 +72,10 @@ public final class LauncherActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.setType("*/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        try { startActivityForResult(Intent.createChooser(intent, "Select mod archive or folder"), 43); }
-        catch (Exception e) { if (launcher != null) launcher.message("Could not open file picker."); }
+        try {
+            startActivityForResult(Intent.createChooser(intent, "Select mod archive (.zip, .7z, .rar) or folder"), 43);
+            if (launcher != null) launcher.message("File picker opened. Choose a .zip, .7z, .rar, or .fomod archive.");
+        } catch (Exception e) { if (launcher != null) launcher.message("Could not open file picker: " + e.getMessage()); }
     }
 
     private void working(boolean value, String message) {
