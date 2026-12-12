@@ -220,6 +220,7 @@ public final class LauncherActivity extends Activity {
                         tempArc.delete();
                         File fomodXml = findFomodXml(extractRoot);
                         if (fomodXml != null) {
+                            runOnUiThread(() -> { if (launcher != null) launcher.message("FOMod installer found. Opening options…"); });
                             try {
                                 java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
                                 if (steps.isEmpty()) throw new Exception("No install steps found in ModuleConfig.xml");
@@ -256,6 +257,7 @@ public final class LauncherActivity extends Activity {
                             }
                         }
                     }
+                    runOnUiThread(() -> { if (launcher != null && fomodXml == null) launcher.message("No FOMod installer found. Installing all files."); });
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     runOnUiThread(() -> {
