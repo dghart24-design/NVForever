@@ -159,6 +159,25 @@ public final class LauncherActivity extends Activity {
                     try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
                         mread = fis.read(magic);
                     }
+                    // Prefer 7-Zip if available (more reliable for solid/nested archives)
+                    boolean extractedWith7z = false;
+                    try {
+                        ProcessBuilder pb = new ProcessBuilder("7z", "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
+                        pb.redirectErrorStream(true);
+                        Process p = pb.start();
+                        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            final String msg = line.length() > 60 ? line.substring(0, 60) : line;
+                            runOnUiThread(() -> working(true, "7z: " + msg));
+                        }
+                        int code = p.waitFor();
+                        if (code == 0) extractedWith7z = true;
+                    } catch (Exception ignored) {}
+                    if (extractedWith7z) {
+                        tempArc.delete();
+                        runOnUiThread(() -> working(true, "7-Zip extraction complete. Checking structure…"));
+                    } else {
                     try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
                         String lower = "";
                         try { lower = getContentResolver().getType(uri) != null ? "" : ""; } catch (Exception ignored) {}
