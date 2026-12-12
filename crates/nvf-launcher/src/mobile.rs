@@ -595,6 +595,7 @@ fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, Strin
     }
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(json!({"ok": true, "key": key, "value": value}))
+}
 
 fn find_data_root(src: &Path) -> PathBuf {
     // Prefer a Data folder
