@@ -259,8 +259,10 @@ public final class LauncherActivity extends Activity {
                     }
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
+                    final int fileCount = countFiles(extractRoot);
                     runOnUiThread(() -> {
                         working(false, null);
+                        if (launcher != null) launcher.message("Extracted " + fileCount + " files. Installing…");
                         if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
@@ -504,6 +506,18 @@ public final class LauncherActivity extends Activity {
             }
         }
         return null;
+    }
+
+
+    private int countFiles(File dir) {
+        int n = 0;
+        File[] kids = dir.listFiles();
+        if (kids == null) return 0;
+        for (File k : kids) {
+            if (k.isDirectory()) n += countFiles(k);
+            else n++;
+        }
+        return n;
     }
 
 }
