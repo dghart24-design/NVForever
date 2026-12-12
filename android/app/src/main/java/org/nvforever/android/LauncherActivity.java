@@ -161,10 +161,12 @@ public final class LauncherActivity extends Activity {
                     try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
                         mread = fis.read(magic);
                     }
-                    // Prefer 7-Zip if available (more reliable for solid/nested archives)
+                    // Prefer bundled 7-Zip (more reliable for solid/nested archives)
                     boolean extractedWith7z = false;
+                    File seven = getBundled7z();
                     try {
-                        ProcessBuilder pb = new ProcessBuilder("7z", "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
+                        String bin = (seven != null) ? seven.getAbsolutePath() : "7z";
+                        ProcessBuilder pb = new ProcessBuilder(bin, "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
                         pb.redirectErrorStream(true);
                         Process p = pb.start();
                         java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
@@ -523,6 +525,21 @@ public final class LauncherActivity extends Activity {
         f.delete();
     }
 
+
+    private File getBundled7z() {
+        File out = new File(getFilesDir(), "7zz");
+        if (out.exists() && out.canExecute()) return out;
+        try (java.io.InputStream in = getAssets().open("7zz");
+             java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+            out.setExecutable(true);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
     private File findFomodXml(File root) {
         File direct = new File(root, "fomod/ModuleConfig.xml");
         if (direct.exists()) return direct;
