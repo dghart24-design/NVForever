@@ -200,7 +200,9 @@ final class MobileLauncher {
     void installExtracted(String path, String name) {
         act(() -> {
             object("install_extracted", "path", path, "name", name);
-            message("Installed mod: " + name + ". Scroll down to see plugins.");
+            message("Installed mod: " + name + ". Refreshing plugin list…");
+            try { state = object("state"); } catch (Exception ignored) {}
+            renderHere();
             // Force a full state reload so the plugin list updates
             try { state = object("state"); } catch (Exception ignored) {}
             render();
@@ -805,6 +807,7 @@ final class MobileLauncher {
     }
 
     private void settingsPage() throws IOException, JSONException {
+        try {
         JSONObject model = object("settings", "edits", edits);
         LinearLayout tabs = row();
         HorizontalScrollView tabBar = horizontal(tabs); add(content, tabBar);
@@ -893,6 +896,10 @@ LinearLayout box = card(r.getString("label"));
             }
         }
         if (!any && "Mobile".equals(tab)) add(content, label("The first normal Play or Continue publishes this build’s Mobile settings. Touch practice and layout editing open only in the game.", 16, weak));
+
+        } catch (Exception e) {
+            add(content, label("Settings failed to load: " + e.getMessage(), 15, text));
+        }
     }
 
     private void slider(String title, String key, double value, JSONObject control) {
