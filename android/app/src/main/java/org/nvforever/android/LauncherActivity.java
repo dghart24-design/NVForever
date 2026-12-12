@@ -227,8 +227,9 @@ public final class LauncherActivity extends Activity {
                         if (!any) throw new IOException("Archive is empty");
                         tempArc.delete();
                         File fomodXml = findFomodXml(extractRoot);
+                        final String fomodStatus = (fomodXml != null) ? "FOMod ModuleConfig.xml found at " + fomodXml.getAbsolutePath() : "No ModuleConfig.xml found in extracted tree";
+                        runOnUiThread(() -> { if (launcher != null) launcher.message(fomodStatus); });
                         if (fomodXml != null) {
-                            runOnUiThread(() -> { if (launcher != null) launcher.message("FOMod installer found. Opening options…"); });
                             try {
                                 java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
                                 if (steps.isEmpty()) throw new Exception("No install steps found in ModuleConfig.xml");
