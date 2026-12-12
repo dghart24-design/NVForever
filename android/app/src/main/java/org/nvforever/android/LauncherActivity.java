@@ -268,9 +268,11 @@ public final class LauncherActivity extends Activity {
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
+                    final boolean hasPlugin = hasPluginFile(extractRoot);
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.message("Extracted " + fileCount + " files. Installing…");
+                        String note = "Extracted " + fileCount + " files" + (hasPlugin ? " (plugin found)" : " (no .esp/.esm at top levels)");
+                        if (launcher != null) launcher.message(note + ". Installing…");
                         if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
@@ -526,6 +528,19 @@ public final class LauncherActivity extends Activity {
             else n++;
         }
         return n;
+    }
+
+
+    private boolean hasPluginFile(File dir) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return false;
+        for (File k : kids) {
+            if (k.isFile()) {
+                String n = k.getName().toLowerCase();
+                if (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) return true;
+            } else if (k.isDirectory() && hasPluginFile(k)) return true;
+        }
+        return false;
     }
 
 }
