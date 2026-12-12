@@ -856,6 +856,7 @@ final class MobileLauncher {
         add(res, tap("720p (better frame rate)", true, true, () -> setResolution("720")));
         add(content, res);
 
+        try {
         JSONArray rows = model.getJSONArray("rows");
         String heading = null; boolean any = false;
         for (int i = 0; i < rows.length(); i++) {
@@ -906,6 +907,10 @@ LinearLayout box = card(r.getString("label"));
         } catch (Exception e) {
             add(content, label("Settings failed to load: " + e.getMessage(), 15, text));
         }
+        } catch (Exception e) {
+            add(content, label("Settings rows failed: " + e.getMessage(), 15, text));
+        }
+
     }
 
     private void slider(String title, String key, double value, JSONObject control) {
