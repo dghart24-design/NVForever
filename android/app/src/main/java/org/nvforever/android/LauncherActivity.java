@@ -265,6 +265,7 @@ public final class LauncherActivity extends Activity {
                             }
                         }
                     }
+                    runOnUiThread(() -> { if (launcher != null) launcher.message("No FOMod ModuleConfig.xml found. Installing all files."); });
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
