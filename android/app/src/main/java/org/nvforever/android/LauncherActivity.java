@@ -169,11 +169,16 @@ public final class LauncherActivity extends Activity {
                         if (isZip) {
                             java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
                             java.util.zip.ZipEntry entry;
+                            int count = 0;
                             while ((entry = zis.getNextEntry()) != null) {
                                 any = true;
                                 if (entry.isDirectory()) continue;
                                 String ename = entry.getName().replace("\\", "/");
                                 if (ename.contains("..")) continue;
+                                count++;
+                                final int c = count;
+                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
+                                runOnUiThread(() -> working(true, "Extracting (" + c + "): " + shortName));
                                 File outFile = new File(extractRoot, ename);
                                 outFile.getParentFile().mkdirs();
                                 try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
@@ -182,6 +187,9 @@ public final class LauncherActivity extends Activity {
                                 }
                                 zis.closeEntry();
                             }
+                            zis.close();
+                            final int total = count;
+                            runOnUiThread(() -> working(true, "Extracted " + total + " files. Checking structure…"));
                         } else if (is7z) {
                             org.apache.commons.compress.archivers.sevenz.SevenZFile seven = new org.apache.commons.compress.archivers.sevenz.SevenZFile.Builder().setInputStream(in).get();
                             org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
