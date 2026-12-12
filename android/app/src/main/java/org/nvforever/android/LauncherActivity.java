@@ -161,145 +161,61 @@ public final class LauncherActivity extends Activity {
                     try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
                         mread = fis.read(magic);
                     }
-                    // Prefer bundled 7-Zip (more reliable for solid/nested archives)
+                    // Prefer bundled 7-Zip
                     boolean extractedWith7z = false;
                     File seven = getBundled7z();
-                    try {
-                        String bin = (seven != null) ? seven.getAbsolutePath() : "7z";
-                        ProcessBuilder pb = new ProcessBuilder(bin, "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
-                        pb.redirectErrorStream(true);
-                        Process p = pb.start();
-                        java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
-                        String line;
-                        while ((line = br.readLine()) != null) {
-                            final String msg = line.length() > 60 ? line.substring(0, 60) : line;
-                            runOnUiThread(() -> working(true, "7z: " + msg));
-                        }
-                        int code = p.waitFor();
-                        if (code == 0) extractedWith7z = true;
-                    } catch (Exception ignored) {}
-                    if (extractedWith7z) {
-                        tempArc.delete();
-                        runOnUiThread(() -> working(true, "7-Zip extraction complete. Checking structure…"));
-                    } else {
-                    try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
-                        String lower = "";
-                        try { lower = getContentResolver().getType(uri) != null ? "" : ""; } catch (Exception ignored) {}
-                        boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
-                        boolean is7z = mread >= 6 && magic[0] == '7' && magic[1] == 'z' && magic[2] == (byte)0xBC && magic[3] == (byte)0xAF;
-                        boolean isRar = mread >= 4 && magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r' && magic[3] == '!';
-                        boolean any = false;
-                        if (isZip) {
-                            java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
-                            java.util.zip.ZipEntry entry;
-                            int count = 0;
-                            while ((entry = zis.getNextEntry()) != null) {
-                                any = true;
-                                if (entry.isDirectory()) continue;
-                                String ename = entry.getName().replace("\\", "/");
-                                if (ename.contains("..")) continue;
-                                count++;
-                                final int c = count;
-                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
-                                runOnUiThread(() -> working(true, "Extracting (" + c + "): " + shortName));
-                                File outFile = new File(extractRoot, ename);
-                                outFile.getParentFile().mkdirs();
-                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                    byte[] buf = new byte[8192]; int n;
-                                    while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
-                                }
-                                zis.closeEntry();
+                    if (seven != null) {
+                        try {
+                            ProcessBuilder pb = new ProcessBuilder(seven.getAbsolutePath(), "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
+                            pb.redirectErrorStream(true);
+                            Process p = pb.start();
+                            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                final String msg = line.length() > 60 ? line.substring(0, 60) : line;
+                                runOnUiThread(() -> working(true, "7z: " + msg));
                             }
-                            zis.close();
-                            final int total = count;
-                            runOnUiThread(() -> working(true, "Extracted " + total + " files. Checking structure…"));
-                        } else if (is7z) {
-                            org.apache.commons.compress.archivers.sevenz.SevenZFile seven = new org.apache.commons.compress.archivers.sevenz.SevenZFile.Builder().setInputStream(in).get();
-                            org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
-                            while ((entry = seven.getNextEntry()) != null) {
-                                any = true;
-                                if (entry.isDirectory()) continue;
-                                String ename = entry.getName().replace("\\", "/");
-                                if (ename.contains("..")) continue;
-                                File outFile = new File(extractRoot, ename);
-                                outFile.getParentFile().mkdirs();
-                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                    byte[] buf = new byte[8192]; int n;
-                                    while ((n = seven.read(buf)) > 0) fos.write(buf, 0, n);
-                                }
-                            }
-                            seven.close();
-                        } else if (isRar) {
-                            com.github.junrar.Archive rar = new com.github.junrar.Archive(in);
-                            com.github.junrar.rarfile.FileHeader fh;
-                            while ((fh = rar.nextFileHeader()) != null) {
-                                any = true;
-                                if (fh.isDirectory()) continue;
-                                String ename = fh.getFileName().replace("\\", "/");
-                                if (ename.contains("..")) continue;
-                                File outFile = new File(extractRoot, ename);
-                                outFile.getParentFile().mkdirs();
-                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                    rar.extractFile(fh, fos);
-                                }
-                            }
-                            rar.close();
-                        } else {
-                            throw new IOException("Unsupported archive type (need ZIP, 7z, or RAR)");
-                        }
-                        if (!any) throw new IOException("Archive is empty");
-                        tempArc.delete();
+                            if (p.waitFor() == 0) extractedWith7z = true;
+                        } catch (Exception ignored) {}
                     }
+                    if (!extractedWith7z) {
+                        // Java fallback
+                        try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
+                            boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
+                            if (isZip) {
+                                java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
+                                java.util.zip.ZipEntry entry;
+                                int count = 0;
+                                while ((entry = zis.getNextEntry()) != null) {
+                                    if (entry.isDirectory()) continue;
+                                    String ename = entry.getName().replace("\\", "/");
+                                    if (ename.contains("..")) continue;
+                                    count++;
+                                    final int c = count;
+                                    final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
+                                    runOnUiThread(() -> working(true, "Extracting (" + c + "): " + shortName));
+                                    File outFile = new File(extractRoot, ename);
+                                    outFile.getParentFile().mkdirs();
+                                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                        byte[] buf = new byte[8192]; int n;
+                                        while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
+                                    }
+                                    zis.closeEntry();
+                                }
+                                zis.close();
+                            }
+                        }
+                        tempArc.delete();
                     }
                     File fomodXml = findFomodXml(extractRoot);
-                        final String fomodStatus = (fomodXml != null) ? "FOMod ModuleConfig.xml found at " + fomodXml.getAbsolutePath() : "No ModuleConfig.xml found in extracted tree";
-                        runOnUiThread(() -> { if (launcher != null) launcher.message(fomodStatus); });
-                        if (fomodXml != null) {
-                            try {
-                                java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
-                                if (steps.isEmpty()) throw new Exception("No install steps found in ModuleConfig.xml");
-                                final File finalRoot = extractRoot;
-                                final String finalDisplay = displayName;
-                                runOnUiThread(() -> FomodChooser.show(LauncherActivity.this, steps, chosen -> {
-                                    // Build a filtered tree containing only the selected plugins' files
-                                    File filtered = new File(getCacheDir(), "fomod-selected-" + System.currentTimeMillis());
-                                    filtered.mkdirs();
-                                    try {
-                                        for (FomodChooser.Plugin pl : chosen) {
-                                            for (String f : pl.files) copyRelative(finalRoot, filtered, f);
-                                            for (String f : pl.folders) copyRelative(finalRoot, filtered, f);
-                                        }
-                                        // Also copy any loose plugins at the root of the extract that are not under fomod/
-                                        File[] kids = finalRoot.listFiles();
-                                        if (kids != null) {
-                                            for (File k : kids) {
-                                                if (k.isFile() && (k.getName().toLowerCase().endsWith(".esp") || k.getName().toLowerCase().endsWith(".esm"))) {
-                                                    java.nio.file.Files.copy(k.toPath(), new File(filtered, k.getName()).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                                                }
-                                            }
-                                        }
-                                        if (launcher != null) launcher.installExtracted(filtered.getAbsolutePath(), finalDisplay);
-                                    } catch (Exception ex) {
-                                        if (launcher != null) launcher.message("FOMod install failed: " + ex.getMessage());
-                                    }
-                                }));
-                                return; // dialog will finish the install
-                            } catch (Exception ex) {
-                                runOnUiThread(() -> {
-                                    if (launcher != null) launcher.message("FOMod parse failed: " + ex.getMessage() + ". Installing all files.");
-                                });
-                            }
-                        }
-                    }
-                    runOnUiThread(() -> { if (launcher != null) launcher.message("No FOMod ModuleConfig.xml found. Installing all files."); });
+                    final String fomodStatus = (fomodXml != null) ? "FOMod found" : "No FOMod";
+                    runOnUiThread(() -> { if (launcher != null) launcher.message(fomodStatus); });
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
-                    final boolean hasPlugin = hasPluginFile(extractRoot);
                     runOnUiThread(() -> {
                         working(false, null);
-                        String note = "Extracted " + fileCount + " files" + (hasPlugin ? " (plugin found)" : " (no .esp/.esm at top levels)");
-                        if (launcher != null) launcher.message(note + ". Installing…");
+                        if (launcher != null) launcher.message("Extracted " + fileCount + " files. Installing…");
                         if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
