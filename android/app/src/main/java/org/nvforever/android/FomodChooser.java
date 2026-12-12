@@ -3,6 +3,8 @@ package org.nvforever.android;
 import android.app.AlertDialog;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.xmlpull.v1.XmlPullParser;
@@ -12,7 +14,7 @@ import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Minimal FOMod option picker. Parses ModuleConfig.xml and lets the user select plugins. */
+/** FOMod option picker with group rules. */
 public class FomodChooser {
     public static class Plugin {
         public String name;
@@ -23,8 +25,13 @@ public class FomodChooser {
     }
     public static class Group {
         public String name;
-        public String type; // SelectExactlyOne, SelectAny, etc.
+        public String type;
         public List<Plugin> plugins = new ArrayList<>();
+        public boolean isExclusive() {
+            if (type == null) return false;
+            String t = type.toLowerCase();
+            return t.contains("exactlyone") || t.contains("atmostone") || t.contains("selectexactlyone");
+        }
     }
     public static class Step {
         public String name;
@@ -39,11 +46,10 @@ public class FomodChooser {
         Step currentStep = null;
         Group currentGroup = null;
         Plugin currentPlugin = null;
-        String tag = null;
         int event = p.getEventType();
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG) {
-                tag = p.getName();
+                String tag = p.getName();
                 if ("installStep".equals(tag)) {
                     currentStep = new Step();
                     currentStep.name = p.getAttributeValue(null, "name");
@@ -78,7 +84,6 @@ public class FomodChooser {
             onConfirm.accept(new ArrayList<>());
             return;
         }
-        // Flatten to a single scrollable list of checkboxes for the first version
         ScrollView scroll = new ScrollView(activity);
         LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -97,31 +102,43 @@ public class FomodChooser {
                 gt.setTextSize(15);
                 gt.setPadding(8, 8, 0, 4);
                 box.addView(gt);
-                for (Plugin pl : g.plugins) {
-                    all.add(pl);
-                    CheckBox cb = new CheckBox(activity);
-                    cb.setText(pl.name);
-                    cb.setChecked(false);
-                    final Group fg = g;
-                    cb.setOnCheckedChangeListener((v, checked) -> {
-                        if (checked && fg.type != null && (fg.type.contains("ExactlyOne") || fg.type.contains("AtMostOne"))) {
-                            for (Plugin other : fg.plugins) if (other != pl) other.selected = false;
-                        }
-                        pl.selected = checked;
-                    });
-                    box.addView(cb);
+                if (g.isExclusive()) {
+                    RadioGroup rg = new RadioGroup(activity);
+                    rg.setOrientation(RadioGroup.VERTICAL);
+                    for (Plugin pl : g.plugins) {
+                        all.add(pl);
+                        RadioButton rb = new RadioButton(activity);
+                        rb.setText(pl.name);
+                        final Plugin fp = pl;
+                        rb.setOnCheckedChangeListener((v, checked) -> {
+                            if (checked) {
+                                for (Plugin other : g.plugins) other.selected = (other == fp);
+                            }
+                        });
+                        rg.addView(rb);
+                    }
+                    box.addView(rg);
+                } else {
+                    for (Plugin pl : g.plugins) {
+                        all.add(pl);
+                        CheckBox cb = new CheckBox(activity);
+                        cb.setText(pl.name);
+                        final Plugin fp = pl;
+                        cb.setOnCheckedChangeListener((v, checked) -> fp.selected = checked);
+                        box.addView(cb);
+                    }
                 }
             }
         }
         new AlertDialog.Builder(activity)
-            .setTitle("FOMod options")
+            .setTitle("FOMod Options")
             .setView(scroll)
+            .setNegativeButton("Cancel", null)
             .setPositiveButton("Install selected", (d, w) -> {
                 List<Plugin> chosen = new ArrayList<>();
-                for (Plugin pl : all) if (pl.selected) chosen.add(pl);
+                for (Plugin p : all) if (p.selected) chosen.add(p);
                 onConfirm.accept(chosen);
             })
-            .setNegativeButton("Cancel", null)
             .show();
     }
 }
