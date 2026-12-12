@@ -630,4 +630,3 @@ fn has_game_content(dir: &Path) -> bool {
     false
 }
 
-}
