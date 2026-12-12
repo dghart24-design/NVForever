@@ -81,7 +81,12 @@ public class FomodChooser {
 
     public static void show(LauncherActivity activity, List<Step> steps, java.util.function.Consumer<List<Plugin>> onConfirm) {
         if (steps.isEmpty()) {
-            onConfirm.accept(new ArrayList<>());
+            new AlertDialog.Builder(activity)
+                .setTitle("FOMod")
+                .setMessage("No selectable options were found in this installer. All files will be installed.")
+                .setPositiveButton("Install all", (d, w) -> onConfirm.accept(new ArrayList<>()))
+                .setNegativeButton("Cancel", null)
+                .show();
             return;
         }
         ScrollView scroll = new ScrollView(activity);
