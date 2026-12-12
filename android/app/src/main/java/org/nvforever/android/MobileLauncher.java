@@ -200,9 +200,11 @@ final class MobileLauncher {
     void installExtracted(String path, String name) {
         act(() -> {
             object("install_extracted", "path", path, "name", name);
-            message("Installed mod: " + name + ". Refreshing plugin list…");
-            try { state = object("state"); } catch (Exception ignored) {}
-            renderHere();
+            message("Installed mod: " + name + ". Plugin list will refresh in the background.");
+            new Thread(() -> {
+                try { state = object("state"); } catch (Exception ignored) {}
+                activity.runOnUiThread(this::renderHere);
+            }).start();
             // Force a full state reload so the plugin list updates
             try { state = object("state"); } catch (Exception ignored) {}
             render();
