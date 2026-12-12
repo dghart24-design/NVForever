@@ -560,7 +560,8 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
         if n > 20 { return Err(format!("A mod named '{clean}' already exists and could not find a free name.")); }
     }
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
-    copy_dir_recursive(src, &dest).map_err(|e| e.to_string())?;
+    let root = find_data_root(src);
+    copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
     Ok(json!({"installed": clean, "path": dest}))
 }
 
@@ -594,4 +595,38 @@ fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, Strin
     }
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(json!({"ok": true, "key": key, "value": value}))
+
+fn find_data_root(src: &Path) -> PathBuf {
+    // Prefer a Data folder
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for e in entries.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && e.file_name().eq_ignore_ascii_case("Data") {
+                return e.path();
+            }
+        }
+    }
+    // Or a folder that already contains textures/meshes/plugins
+    if has_game_content(src) { return src.to_path_buf(); }
+    // Look one level down
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for e in entries.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && has_game_content(&e.path()) {
+                return e.path();
+            }
+        }
+    }
+    src.to_path_buf()
+}
+fn has_game_content(dir: &Path) -> bool {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            if name == "textures" || name == "meshes" || name.ends_with(".esp") || name.ends_with(".esm") || name.ends_with(".esl") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 }
