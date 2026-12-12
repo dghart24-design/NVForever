@@ -552,8 +552,12 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
     let clean = if clean.is_empty() { "Imported Mod".to_string() } else { clean };
     let dest = home.mods().join(&clean);
-    if dest.exists() {
-        return Err(format!("A mod named '{clean}' already exists."));
+    let mut dest = dest;
+    let mut n = 2;
+    while dest.exists() {
+        dest = home.mods().join(format!("{clean} ({n})"));
+        n += 1;
+        if n > 20 { return Err(format!("A mod named '{clean}' already exists and could not find a free name.")); }
     }
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
     copy_dir_recursive(src, &dest).map_err(|e| e.to_string())?;
