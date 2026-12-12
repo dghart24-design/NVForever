@@ -257,7 +257,6 @@ public final class LauncherActivity extends Activity {
                             }
                         }
                     }
-                    runOnUiThread(() -> { if (launcher != null && fomodXml == null) launcher.message("No FOMod installer found. Installing all files."); });
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     runOnUiThread(() -> {
