@@ -573,6 +573,12 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
         "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
     });
     let _ = std::fs::write(&manifest, serde_json::to_string_pretty(&man_json).unwrap_or_default());
+    // Refresh the plugin list from the mods folder (and Data)
+    if let Ok(ini) = std::fs::read_to_string(home.config_file()) {
+        if let Some(game) = launch::game_from_ini(&ini) {
+            let _ = plugins::sync(home, &game);
+        }
+    }
     Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "manifest": manifest.to_string_lossy()}))
 }
 
