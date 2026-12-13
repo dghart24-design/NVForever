@@ -563,9 +563,12 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     let root = find_data_root(src);
     copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
     // Also copy plugins and Data content into the game Data folder so the plugin list can see them
-    if let Some(game) = game_ready(home) {
-        let data = game.data();
-        copy_plugins_and_data(&root, &data).map_err(|e| e.to_string())?;
+    if let Ok(ini) = std::fs::read_to_string(home.config_file()) {
+        if let Some(game) = launch::game_from_ini(&ini) {
+            if let Some(data) = game.data_dir() {
+                let _ = copy_plugins_and_data(&root, &data);
+            }
+        }
     }
     Ok(json!({"installed": clean, "path": dest.to_string_lossy()}))
 }
