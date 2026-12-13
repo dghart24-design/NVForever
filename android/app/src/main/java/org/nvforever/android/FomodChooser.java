@@ -42,7 +42,7 @@ public class FomodChooser {
         List<Step> steps = new ArrayList<>();
         XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
         XmlPullParser p = factory.newPullParser();
-        p.setInput(new FileInputStream(xml), "UTF-8");
+        p.setInput(new FileInputStream(xml), null); // honour BOM (UTF-8 or UTF-16)
         Step currentStep = null;
         Group currentGroup = null;
         Plugin currentPlugin = null;
