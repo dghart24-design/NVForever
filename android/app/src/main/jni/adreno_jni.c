@@ -4,6 +4,7 @@
 #include <android/log.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 
 #define LOG_TAG "NVFAdrenoJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -85,4 +86,10 @@ Java_org_nvforever_android_AdrenoDriver_nativeGetVulkanPath(JNIEnv *env, jclass 
     }
     fclose(f);
     return NULL;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_nvforever_android_AdrenoDriver_nativeGetVulkanHandle(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return (jlong)(uintptr_t)g_custom_vulkan;
 }
