@@ -635,9 +635,6 @@ fn has_game_content(dir: &Path) -> bool {
     false
 }
 
-fn game_ready(home: &EngineHome) -> Option<fnv_install::Game> {
-    fnv_install::Game::open(home.game()).ok()
-}
 fn copy_plugins_and_data(src: &Path, data: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(data)?;
     for entry in std::fs::read_dir(src)? {
