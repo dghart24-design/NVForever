@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <android/log.h>
 #include <stdio.h>
+#include <string.h>
 
 #define LOG_TAG "NVFAdrenoJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
