@@ -68,10 +68,16 @@ public class FomodChooser {
                     currentGroup.plugins.add(currentPlugin);
                 } else if ("file".equals(tag) && currentPlugin != null) {
                     String src = p.getAttributeValue(null, "source");
-                    if (src != null) currentPlugin.files.add(src);
+                    if (src != null) {
+                        String dest = p.getAttributeValue(null, "destination");
+                        currentPlugin.files.add(dest != null && !dest.isEmpty() ? src + "|" + dest : src);
+                    }
                 } else if ("folder".equals(tag) && currentPlugin != null) {
                     String src = p.getAttributeValue(null, "source");
-                    if (src != null) currentPlugin.folders.add(src);
+                    if (src != null) {
+                        String dest = p.getAttributeValue(null, "destination");
+                        currentPlugin.folders.add(dest != null && !dest.isEmpty() ? src + "|" + dest : src);
+                    }
                 }
             }
             event = p.next();
