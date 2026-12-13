@@ -578,4 +578,18 @@ public final class LauncherActivity extends Activity {
         return false;
     }
 
+
+    private File findXmlRecursive(File dir, String nameLower) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return null;
+        for (File k : kids) {
+            if (k.isDirectory()) {
+                File r = findXmlRecursive(k, nameLower);
+                if (r != null) return r;
+            } else if (k.getName().toLowerCase().equals(nameLower)) {
+                return k;
+            }
+        }
+        return null;
+    }
 }
