@@ -262,6 +262,14 @@ public final class LauncherActivity extends Activity {
                                         }
                                         launcher.message("Installing selected FOMod options (" + chosen.size() + ").");
                                         launcher.installExtracted(filtered.getAbsolutePath(), finalName);
+                                        // write a simple manifest
+                                        try {
+                                            File man = new File(getFilesDir(), "mods/" + finalName + ".manifest.json");
+                                            man.getParentFile().mkdirs();
+                                            try (java.io.FileWriter w = new java.io.FileWriter(man)) {
+                                                w.write("{\"name\":\"" + finalName + "\",\"installed\":true,\"time\":" + System.currentTimeMillis() + "}");
+                                            }
+                                        } catch (Exception ignored) {}
                                     } catch (Exception ex) {
                                         launcher.message("FOMod install failed: " + ex.getMessage());
                                     }
