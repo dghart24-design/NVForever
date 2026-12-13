@@ -490,6 +490,9 @@ public final class LauncherActivity extends Activity {
         }
     }
     private File findFomodXml(File root) {
+        // Case-insensitive search for ModuleConfig.xml anywhere under root
+        File found = findXmlRecursive(root, "moduleconfig.xml");
+        if (found != null) return found;
         File direct = new File(root, "fomod/ModuleConfig.xml");
         if (direct.exists()) return direct;
         // Search one level down and in common places
