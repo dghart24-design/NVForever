@@ -201,7 +201,7 @@ final class MobileLauncher {
         act(() -> {
             JSONObject result = object("install_extracted", "path", path, "name", name);
             String dest = result.optString("path", "unknown");
-            message("Installed to: " + dest);
+            message("Copied to mods folder: " + dest + ". Plugins should appear after refresh.");
             new Thread(() -> {
                 try {
                     state = object("state");
