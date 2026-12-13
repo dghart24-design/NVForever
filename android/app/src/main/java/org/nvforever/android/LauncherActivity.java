@@ -163,8 +163,10 @@ public final class LauncherActivity extends Activity {
                     }
                     // Prefer in-process extraction (Android blocks exec of files in app home)
                     boolean extracted = false;
-                    String lowerName = displayName.toLowerCase();
-                    if (lowerName.endsWith(".7z")) {
+                    // Sniff magic bytes (displayName has the extension stripped)
+                    boolean is7z = mread >= 6 && magic[0] == 0x37 && magic[1] == 0x7A && magic[2] == (byte)0xBC && magic[3] == (byte)0xAF;
+                    boolean isRar = mread >= 4 && magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r' && magic[3] == '!';
+                    if (is7z) {
                         try (org.apache.commons.compress.archivers.sevenz.SevenZFile sz =
                                  new org.apache.commons.compress.archivers.sevenz.SevenZFile(tempArc)) {
                             org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
@@ -186,7 +188,7 @@ public final class LauncherActivity extends Activity {
                             }
                             extracted = true;
                         } catch (Exception e) { android.util.Log.w("NVF", "7z in-process failed", e); }
-                    } else if (lowerName.endsWith(".rar")) {
+                    } else if (isRar) {
                         try (com.github.junrar.Archive arch = new com.github.junrar.Archive(tempArc)) {
                             com.github.junrar.rarfile.FileHeader fh;
                             int count = 0;
@@ -235,6 +237,11 @@ public final class LauncherActivity extends Activity {
                             }
                         }
                         tempArc.delete();
+                    }
+                    int extractedCount = countFiles(extractRoot);
+                    if (extractedCount == 0) {
+                        runOnUiThread(() -> launcher.message("Unsupported or empty archive (0 files extracted)."));
+                        return;
                     }
                     File fomodXml = findFomodXml(extractRoot);
                     final String finalName = displayName;
@@ -486,7 +493,11 @@ public final class LauncherActivity extends Activity {
     }
 
     private void copyRelative(File srcRoot, File destRoot, String srcRel, String destRel) throws java.io.IOException {
-        if (srcRel == null || srcRel.contains("..") || destRel == null || destRel.contains("..")) return;
+        if (srcRel == null || destRel == null) return;
+        srcRel = srcRel.replace("\\", "/");
+        destRel = destRel.replace("\\", "/");
+        if (srcRel.contains("..") || destRel.contains("..")) return;
+        if (destRel.isEmpty()) destRel = new File(srcRel).getName();
         File src = new File(srcRoot, srcRel);
         if (!src.exists()) return;
         File dest = new File(destRoot, destRel);
@@ -587,7 +598,8 @@ public final class LauncherActivity extends Activity {
                 File r = findXmlRecursive(k, nameLower);
                 if (r != null) return r;
             } else if (k.getName().toLowerCase().equals(nameLower)) {
-                return k;
+                File parent = k.getParentFile();
+                if (parent != null && parent.getName().equalsIgnoreCase("fomod")) return k;
             }
         }
         return null;
