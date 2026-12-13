@@ -587,15 +587,26 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
 }
 
 fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, String> {
-    // Minimal: write into the config ini under a [Mobile] section
     let path = home.config_file();
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     let line = format!("{}={}", key, value);
-    if text.contains(key) {
-        // replace existing
-        text = text.lines().map(|l| if l.starts_with(key) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
+    // Prefer writing under [Settings]
+    if let Some(idx) = text.find("[Settings]") {
+        if let Some(end) = text[idx..].find("\n[") {
+            let section_end = idx + end;
+            if text[idx..section_end].contains(key) {
+                text = text.lines().map(|l| if l.starts_with(key) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
+            } else {
+                text.insert_str(section_end, &format!("\n{}", line));
+            }
+        } else {
+            if !text.ends_with('\n') { text.push('\n'); }
+            text.push_str(&line);
+            text.push('\n');
+        }
     } else {
         if !text.ends_with('\n') && !text.is_empty() { text.push('\n'); }
+        text.push_str("[Settings]\n");
         text.push_str(&line);
         text.push('\n');
     }
