@@ -1020,8 +1020,9 @@ LinearLayout box = card(r.getString("label"));
     }
 void setResolution(String res) {
         act(() -> {
-            object("set_setting", "key", "mobile-resolution", "value", res);
-            message("Resolution set to " + res + "p. Restart the game to apply.");
+            String engineValue = "720".equals(res) ? "67% (FSR)" : "Native (100%)";
+            object("set_setting", "key", "mobile-resolution", "value", engineValue);
+            message("Resolution set to " + ("720".equals(res) ? "67% (FSR)" : "Native (100%)") + ". Restart the game to apply.");
             render();
         });
     }
