@@ -215,7 +215,7 @@ public final class LauncherActivity extends Activity {
                     final int fileCount = countFiles(extractRoot);
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.message("Extracted " + fileCount + " files. Installing…");
+                        if (launcher != null) launcher.message("Extracted " + fileCount + " files to cache. Installing into mods folder…");
                         if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
