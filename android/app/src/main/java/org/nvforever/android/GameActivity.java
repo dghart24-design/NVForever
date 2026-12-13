@@ -104,6 +104,7 @@ public final class GameActivity extends NativeActivity {
         super.surfaceDestroyed(holder); refreshCover();
     }
     @Override protected void onDestroy() {
+        AdrenoDriver.markHealthy(this); // a clean exit: the custom driver did not take the game down
         if (gyro != null) gyro.close();
         if (performance != null) performance.close();
         destroyed = true; loadingHandler.removeCallbacks(watchdog);

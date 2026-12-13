@@ -51,9 +51,13 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/native-libs/arm64-v8a"
           cp build/libadrenotools.so "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" || true
           find build -name "*.so" -exec cp {} "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" \; || true
+          for lib in libadrenotools.so libhook_impl.so libmain_hook.so; do
+            [ -f "$GITHUB_WORKSPACE/native-libs/arm64-v8a/$lib" ] || echo "::warning::$lib was not built, so custom Turnip drivers cannot load in this APK"
+          done
           # Compile the JNI wrapper that exports nativeOpenLibvulkan
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
             --target=aarch64-linux-android29 \
+            -I"$(dirname "$(dirname "$(find "$RUNNER_TEMP/libadrenotools" -path '*adrenotools/driver.h' | head -1)")")" \
             -shared -fPIC -llog -ldl \
             -o "$GITHUB_WORKSPACE/native-libs/arm64-v8a/libadreno_jni.so" \
             "$GITHUB_WORKSPACE/android/app/src/main/jni/adreno_jni.c"

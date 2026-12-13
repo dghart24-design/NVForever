@@ -36,6 +36,9 @@ pub struct RawVulkanInitSettings {
     // instead of the system's loader (`vulkan-1.dll`), and who hears whether that worked. Set
     // only through the unsafe `set_vulkan_library`; `None` keeps upstream's path untouched.
     vulkan_library: Option<PathBuf>,
+    // NVForever (Android custom driver): the `vkGetInstanceProcAddr` of a Vulkan loader already
+    // loaded in the process (libadrenotools' namespaced libvulkan). Wins over `vulkan_library`.
+    vulkan_get_instance_proc_addr: Option<ash::vk::PFN_vkGetInstanceProcAddr>,
     vulkan_library_report: Option<VulkanLibraryReport>,
 }
 
@@ -48,6 +51,9 @@ type VulkanLibraryReport = Arc<dyn Fn(Result<(), &str>) + Send + Sync>;
 /// made from the library given to [`RawVulkanInitSettings::set_vulkan_library`]. Set directly
 /// after that instance was made (not by an instance callback: those cannot run on that path).
 pub struct VulkanLibraryInstance;
+
+/// NVForever (Android custom driver): the type of a Vulkan loader's `vkGetInstanceProcAddr`.
+pub type VulkanGetInstanceProcAddr = ash::vk::PFN_vkGetInstanceProcAddr;
 
 impl RawVulkanInitSettings {
     /// Adds a new Vulkan create instance callback. See [`wgpu::hal::vulkan::Instance::init_with_callback`] for details.
@@ -105,6 +111,23 @@ impl RawVulkanInitSettings {
         self.vulkan_library = Some(path);
         self.vulkan_library_report = Some(Arc::new(report));
     }
+
+    /// NVForever (Android custom driver): like [`Self::set_vulkan_library`], but for a Vulkan
+    /// loader that is already loaded: the instance is made from its `vkGetInstanceProcAddr`
+    /// (`ash::Entry::from_static_fn`). On any failure `report` hears why and the system's loader
+    /// runs unchanged.
+    ///
+    /// # Safety
+    /// - `get_instance_proc_addr` must be a real `vkGetInstanceProcAddr` of a Vulkan loader that
+    ///   behaves as one, and its library must stay loaded for the rest of the process.
+    pub unsafe fn set_vulkan_get_instance_proc_addr(
+        &mut self,
+        get_instance_proc_addr: ash::vk::PFN_vkGetInstanceProcAddr,
+        report: impl Fn(Result<(), &str>) + Send + Sync + 'static,
+    ) {
+        self.vulkan_get_instance_proc_addr = Some(get_instance_proc_addr);
+        self.vulkan_library_report = Some(Arc::new(report));
+    }
 }
 
 pub(crate) fn create_raw_vulkan_instance(
@@ -114,7 +137,11 @@ pub(crate) fn create_raw_vulkan_instance(
 ) -> Instance {
     // NVForever (2026-11-12, DLSS spike #2198): the instance from the chosen Vulkan library
     // first; on any failure the report hears why and upstream's path below runs unchanged.
-    if let Some(library) = settings.vulkan_library.as_deref() {
+    if settings.vulkan_library.is_some() || settings.vulkan_get_instance_proc_addr.is_some() {
+        let library = settings
+            .vulkan_library
+            .as_deref()
+            .unwrap_or_else(|| Path::new("<loaded Vulkan loader>"));
         match vulkan_library_instance(library, &instance_descriptor, settings) {
             Ok(raw_instance) => {
                 additional_features.insert::<VulkanLibraryInstance>();
@@ -182,8 +209,14 @@ fn vulkan_library_instance(
     let flags = desc.flags;
     // SAFETY: loading the library runs its initialisers; the caller of `set_vulkan_library`
     // promised a Vulkan loader that stays loaded.
-    let entry = unsafe { ash::Entry::load_from(library) }
-        .map_err(|e| format!("cannot load it: {e}"))?;
+    let entry = match settings.vulkan_get_instance_proc_addr {
+        // SAFETY: `set_vulkan_get_instance_proc_addr`'s caller promised a real loader entry point.
+        Some(get_instance_proc_addr) => unsafe {
+            ash::Entry::from_static_fn(vk::StaticFn { get_instance_proc_addr })
+        },
+        None => unsafe { ash::Entry::load_from(library) }
+            .map_err(|e| format!("cannot load it: {e}"))?,
+    };
     // SAFETY: a query through the entry just loaded.
     let instance_api_version = match unsafe { entry.try_enumerate_instance_version() } {
         Ok(Some(version)) => version,

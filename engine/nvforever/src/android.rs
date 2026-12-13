@@ -47,15 +47,6 @@ pub fn prepare() -> Result<Vec<String>, String> {
     std::env::set_var("NVFOREVER_HOME", files.join("home"));
     std::env::set_var("NVF_REPORTS", "0");
     std::env::set_var("WGPU_BACKEND", "vulkan");
-    // Custom Turnip path written by the JNI hook
-    let vulkan_path = files.join("custom_driver/vulkan_path.txt");
-    if let Ok(path) = std::fs::read_to_string(&vulkan_path) {
-        let path = path.trim();
-        if !path.is_empty() && std::path::Path::new(path).exists() {
-            std::env::set_var("NVF_CUSTOM_VULKAN", path);
-            eprintln!("NVForever: custom Vulkan library at {path}");
-        }
-    }
     std::env::set_var(
         "NVF_PLAY_SCRIPT_FUNCTIONS",
         files.join("runtime/schemas/script/functions.json"),

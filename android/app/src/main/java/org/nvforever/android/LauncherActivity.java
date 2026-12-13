@@ -131,122 +131,35 @@ public final class LauncherActivity extends Activity {
             Uri uri = data.getData();
             try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); } catch (Exception ignored) {}
             working(true, "Staging mod…");
+            clearStaleModCache();
             new Thread(() -> {
                 try {
                     File extractRoot = new File(getCacheDir(), "mod-extract-" + System.currentTimeMillis());
                     if (extractRoot.exists()) deleteRecursive(extractRoot);
                     extractRoot.mkdirs();
-                    String displayName = "Imported Mod";
-                    try {
-                        String last = uri.getLastPathSegment();
-                        if (last != null && !last.isEmpty()) {
-                            int slash = last.lastIndexOf('/');
-                            if (slash >= 0) last = last.substring(slash + 1);
-                            int dot = last.lastIndexOf('.');
-                            if (dot > 0) last = last.substring(0, dot);
-                            last = last.replaceAll("[^A-Za-z0-9 _-]", "").trim();
-                            if (!last.isEmpty()) displayName = last;
-                        }
-                    } catch (Exception ignored) {}
+                    String displayName = modDisplayName(uri);
                     File tempArc = new File(getCacheDir(), "mod-src-" + System.currentTimeMillis());
-                    try (InputStream raw = getContentResolver().openInputStream(uri);
-                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tempArc)) {
-                        if (raw == null) throw new IOException("Could not open selected file");
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = raw.read(buf)) > 0) fos.write(buf, 0, n);
-                    }
-                    byte[] magic = new byte[8];
-                    int mread = 0;
-                    try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
-                        mread = fis.read(magic);
-                    }
-                    // Prefer in-process extraction (Android blocks exec of files in app home)
-                    boolean extracted = false;
-                    // Sniff magic bytes (displayName has the extension stripped)
-                    boolean is7z = mread >= 6 && magic[0] == 0x37 && magic[1] == 0x7A && magic[2] == (byte)0xBC && magic[3] == (byte)0xAF;
-                    boolean isRar = mread >= 4 && magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r' && magic[3] == '!';
-                    if (is7z) {
-                        try (org.apache.commons.compress.archivers.sevenz.SevenZFile sz =
-                                 new org.apache.commons.compress.archivers.sevenz.SevenZFile(tempArc)) {
-                            org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
-                            int count = 0;
-                            while ((entry = sz.getNextEntry()) != null) {
-                                if (entry.isDirectory()) continue;
-                                String ename = entry.getName().replace("\\", "/");
-                                if (ename.contains("..")) continue;
-                                count++;
-                                final int c2 = count;
-                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
-                                runOnUiThread(() -> working(true, "7z (" + c2 + "): " + shortName));
-                                File outFile = new File(extractRoot, ename);
-                                outFile.getParentFile().mkdirs();
-                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                    byte[] buf = new byte[8192]; int n;
-                                    while ((n = sz.read(buf)) > 0) fos.write(buf, 0, n);
-                                }
-                            }
-                            extracted = true;
-                        } catch (Exception e) { android.util.Log.w("NVF", "7z in-process failed", e); }
-                    } else if (isRar) {
-                        try (com.github.junrar.Archive arch = new com.github.junrar.Archive(tempArc)) {
-                            com.github.junrar.rarfile.FileHeader fh;
-                            int count = 0;
-                            while ((fh = arch.nextFileHeader()) != null) {
-                                if (fh.isDirectory()) continue;
-                                String ename = fh.getFileName().replace("\\", "/");
-                                if (ename.contains("..")) continue;
-                                count++;
-                                final int c2 = count;
-                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
-                                runOnUiThread(() -> working(true, "rar (" + c2 + "): " + shortName));
-                                File outFile = new File(extractRoot, ename);
-                                outFile.getParentFile().mkdirs();
-                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                    arch.extractFile(fh, fos);
-                                }
-                            }
-                            extracted = true;
-                        } catch (Exception e) { android.util.Log.w("NVF", "rar in-process failed", e); }
-                    }
-                    if (!extracted) {
-                        // Java fallback
-                        try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
-                            boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
-                            if (isZip) {
-                                java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(in);
-                                java.util.zip.ZipEntry entry;
-                                int count = 0;
-                                while ((entry = zis.getNextEntry()) != null) {
-                                    if (entry.isDirectory()) continue;
-                                    String ename = entry.getName().replace("\\", "/");
-                                    if (ename.contains("..")) continue;
-                                    count++;
-                                    final int c = count;
-                                    final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
-                                    runOnUiThread(() -> working(true, "Extracting (" + c + "): " + shortName));
-                                    File outFile = new File(extractRoot, ename);
-                                    outFile.getParentFile().mkdirs();
-                                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
-                                        byte[] buf = new byte[8192]; int n;
-                                        while ((n = zis.read(buf)) > 0) fos.write(buf, 0, n);
-                                    }
-                                    zis.closeEntry();
-                                }
-                                zis.close();
-                            }
+                    try {
+                        try (InputStream raw = getContentResolver().openInputStream(uri);
+                             java.io.FileOutputStream fos = new java.io.FileOutputStream(tempArc)) {
+                            if (raw == null) throw new IOException("Could not open selected file");
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = raw.read(buf)) > 0) fos.write(buf, 0, n);
                         }
+                        ArchiveExtractor.extract(tempArc, extractRoot, (c, nm) ->
+                            runOnUiThread(() -> { if (launcher != null) launcher.message("Extracting (" + c + "): " + nm); }));
+                    } catch (IOException ex) {
+                        deleteRecursive(extractRoot);
+                        throw ex;
+                    } finally {
                         tempArc.delete();
-                    }
-                    int extractedCount = countFiles(extractRoot);
-                    if (extractedCount == 0) {
-                        runOnUiThread(() -> launcher.message("Unsupported or empty archive (0 files extracted)."));
-                        return;
                     }
                     File fomodXml = findFomodXml(extractRoot);
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
+                    final File fomodBase = fomodXml == null ? extractRoot : fomodXml.getParentFile().getParentFile();
                     if (fomodXml != null) {
                         try {
                             java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
@@ -257,28 +170,29 @@ public final class LauncherActivity extends Activity {
                                     File filtered = new File(getCacheDir(), "fomod-selected-" + System.currentTimeMillis());
                                     filtered.mkdirs();
                                     try {
+                                        for (String entry : requiredFor(fomodXml)) {
+                                            String[] parts = entry.split("\\|", 2);
+                                            copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                        }
                                         for (FomodChooser.Plugin pl : chosen) {
                                             for (String entry : pl.files) {
                                                 String[] parts = entry.split("\\|", 2);
-                                                copyRelative(extractRoot, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                             }
                                             for (String entry : pl.folders) {
                                                 String[] parts = entry.split("\\|", 2);
-                                                copyRelative(extractRoot, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                             }
                                         }
                                         launcher.message("Installing selected FOMod options (" + chosen.size() + ").");
-                                        launcher.installExtracted(filtered.getAbsolutePath(), finalName);
-                                        // write a simple manifest
-                                        try {
-                                            File man = new File(getFilesDir(), "mods/" + finalName + ".manifest.json");
-                                            man.getParentFile().mkdirs();
-                                            try (java.io.FileWriter w = new java.io.FileWriter(man)) {
-                                                w.write("{\"name\":\"" + finalName + "\",\"installed\":true,\"time\":" + System.currentTimeMillis() + "}");
-                                            }
-                                        } catch (Exception ignored) {}
+                                        launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
+                                            deleteRecursive(filtered);
+                                            deleteRecursive(extractRoot);
+                                        });
                                     } catch (Exception ex) {
                                         launcher.message("FOMod install failed: " + ex.getMessage());
+                                        deleteRecursive(filtered);
+                                        deleteRecursive(extractRoot);
                                     }
                                 });
                             });
@@ -291,12 +205,13 @@ public final class LauncherActivity extends Activity {
                         working(false, null);
                         new android.app.AlertDialog.Builder(LauncherActivity.this)
                             .setTitle("Install mod")
-                            .setMessage("No FOMod options found. Install all " + fileCount + " files from this archive into the game Data folder?")
+                            .setMessage("No FOMod options found. Install all " + fileCount + " files from this archive as a mod? Files go to NVForever's own mods folder; the game folder is not touched.")
                             .setPositiveButton("Install all", (d, w) -> {
-                                launcher.message("Installing into game Data…");
-                                launcher.installExtracted(finalPath, finalName);
+                                launcher.message("Installing mod…");
+                                launcher.installExtracted(finalPath, finalName, () -> deleteRecursive(extractRoot));
                             })
-                            .setNegativeButton("Cancel", null)
+                            .setNegativeButton("Cancel", (d, w) -> deleteRecursive(extractRoot))
+                            .setOnCancelListener(d -> deleteRecursive(extractRoot))
                             .show();
                     });
                 } catch (Exception e) {
@@ -492,18 +407,67 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    private static java.util.List<String> requiredFor(File xml) {
+        try { return FomodChooser.requiredFiles(xml); } catch (Exception e) { return new java.util.ArrayList<>(); }
+    }
+
+    /** Removes extraction leftovers from earlier runs that were cancelled or killed. */
+    private void clearStaleModCache() {
+        File[] kids = getCacheDir().listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            String n = k.getName();
+            if (n.startsWith("mod-extract-") || n.startsWith("mod-src-") || n.startsWith("fomod-selected-")) deleteRecursive(k);
+        }
+    }
+
+    /** The picked file's real name (from the provider), minus its extension, reduced to safe characters. */
+    private String modDisplayName(Uri uri) {
+        String name = null;
+        try (Cursor c = getContentResolver().query(uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) name = c.getString(0);
+        } catch (Exception ignored) { /* fall back to the path */ }
+        if (name == null || name.isEmpty()) {
+            String last = uri.getLastPathSegment();
+            if (last != null) name = last.substring(last.lastIndexOf('/') + 1);
+        }
+        if (name == null) return "Imported Mod";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) name = name.substring(0, dot);
+        name = name.replaceAll("[^A-Za-z0-9 _.-]", "").replaceAll("^[. ]+|[. ]+$", "");
+        if (name.length() > 80) name = name.substring(0, 80).trim();
+        return name.isEmpty() ? "Imported Mod" : name;
+    }
+
+    /** Resolves a FOMOD path inside {@code root} ignoring case and separator style; null when absent. */
+    private static File resolveCaseInsensitive(File root, String rel) {
+        File cur = root;
+        for (String part : rel.replace('\\', '/').split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            File next = new File(cur, part);
+            if (!next.exists()) {
+                File[] kids = cur.listFiles();
+                next = null;
+                if (kids != null) for (File k : kids) if (k.getName().equalsIgnoreCase(part)) { next = k; break; }
+                if (next == null) return null;
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
     private void copyRelative(File srcRoot, File destRoot, String srcRel, String destRel) throws java.io.IOException {
-        if (srcRel == null || destRel == null) return;
-        srcRel = srcRel.replace("\\", "/");
-        destRel = destRel.replace("\\", "/");
-        if (srcRel.contains("..") || destRel.contains("..")) return;
-        if (destRel.isEmpty()) destRel = new File(srcRel).getName();
-        File src = new File(srcRoot, srcRel);
-        if (!src.exists()) return;
-        File dest = new File(destRoot, destRel);
+        String s = ArchiveExtractor.cleanName(srcRel);
+        if (s == null || destRel == null) return;
+        String d = destRel.replace('\\', '/');
+        if (!d.isEmpty() && ArchiveExtractor.cleanName(d) == null) return;
+        File src = resolveCaseInsensitive(srcRoot, s);
+        if (src == null) return;
         if (src.isDirectory()) {
-            copyDir(src, dest);
+            copyDir(src, d.isEmpty() ? destRoot : new File(destRoot, d));
         } else {
+            // A destination that is empty or ends in "/" names a folder: keep the source file name.
+            File dest = d.isEmpty() || d.endsWith("/") ? new File(new File(destRoot, d), src.getName()) : new File(destRoot, d);
             dest.getParentFile().mkdirs();
             java.nio.file.Files.copy(src.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         }
@@ -519,7 +483,7 @@ public final class LauncherActivity extends Activity {
         }
     }
 
-    private void deleteRecursive(File f) {
+    void deleteRecursive(File f) {
         if (f == null || !f.exists()) return;
         if (f.isDirectory()) {
             File[] kids = f.listFiles();
@@ -544,24 +508,8 @@ public final class LauncherActivity extends Activity {
         }
     }
     private File findFomodXml(File root) {
-        // Case-insensitive search for ModuleConfig.xml anywhere under root
-        File found = findXmlRecursive(root, "moduleconfig.xml");
-        if (found != null) return found;
-        File direct = new File(root, "fomod/ModuleConfig.xml");
-        if (direct.exists()) return direct;
-        // Search one level down and in common places
-        File[] kids = root.listFiles();
-        if (kids != null) {
-            for (File k : kids) {
-                if (k.isDirectory()) {
-                    File nested = new File(k, "fomod/ModuleConfig.xml");
-                    if (nested.exists()) return nested;
-                    File deep = findFomodXml(k);
-                    if (deep != null) return deep;
-                }
-            }
-        }
-        return null;
+        File f = findXmlRecursive(root, "moduleconfig.xml");
+        return f;
     }
 
 
@@ -597,9 +545,9 @@ public final class LauncherActivity extends Activity {
             if (k.isDirectory()) {
                 File r = findXmlRecursive(k, nameLower);
                 if (r != null) return r;
-            } else if (k.getName().toLowerCase().equals(nameLower)) {
-                File parent = k.getParentFile();
-                if (parent != null && parent.getName().equalsIgnoreCase("fomod")) return k;
+            } else if (k.getName().toLowerCase().equals(nameLower)
+                       && k.getParentFile() != null && k.getParentFile().getName().equalsIgnoreCase("fomod")) {
+                return k;
             }
         }
         return null;

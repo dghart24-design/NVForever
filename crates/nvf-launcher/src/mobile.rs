@@ -24,6 +24,7 @@ enum Request {
     Plugin { name: String, change: PluginChange },
     StageMod { path: PathBuf },
     InstallExtracted { path: PathBuf, name: String },
+    UninstallMod { name: String },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -123,7 +124,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             let list = plugin_list(home)?;
             let ttw = list.entries.iter().find(|p| p.name.eq_ignore_ascii_case(start::TTW_PLUGIN)).map(|p| p.active);
             let entries: Vec<_> = list.entries.iter().map(|p| json!({"name": p.name, "active": p.active})).collect();
-            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries}))
+            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home)}))
         }
         Request::Plugin { name, change } => {
             let game = ready().ok_or(IMPORT_FIRST)?;
@@ -131,6 +132,9 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             let i = list.entries.iter().position(|p| p.name == name).ok_or("The plugin list has changed.")?;
             if name.eq_ignore_ascii_case("FalloutNV.esm") {
                 return Err("FalloutNV.esm always loads first.".into());
+            }
+            if is_official_plugin(&name) {
+                return Err("The official game plugins cannot be changed here.".into());
             }
             match change {
                 PluginChange::Toggle => list.entries[i].active = !list.entries[i].active,
@@ -145,6 +149,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         }
         Request::StageMod { path } => stage_mod(home, &path),
         Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
+        Request::UninstallMod { name } => uninstall_mod(home, &name),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -561,25 +566,72 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     }
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
     let root = find_data_root(src);
+    // Mods live only under NVForever's own mods folder; the plugin list and the engine's mod
+    // layers read them from there. Nothing is written into the game's Data folder.
     copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
-    // Write a manifest with the relative file list (no Data copy)
     let mut files = Vec::new();
-    collect_files(&dest, &dest, &mut files);
-    let manifest = dest.with_extension("manifest.json");
-    let man_json = serde_json::json!({
+    list_files(&dest, &dest, &mut files);
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err("The archive had no files to install.".into());
+    }
+    let manifest = json!({
         "name": clean,
-        "path": dest.to_string_lossy(),
-        "files": files,
-        "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+        "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        "fileCount": files.len(),
+        "files": files.iter().take(5000).collect::<Vec<_>>(),
     });
-    let _ = std::fs::write(&manifest, serde_json::to_string_pretty(&man_json).unwrap_or_default());
-    // Refresh the plugin list from the mods folder (and Data)
-    if let Ok(ini) = std::fs::read_to_string(home.config_file()) {
-        if let Some(game) = launch::game_from_ini(&ini) {
-            let _ = plugins::sync(home, &game);
+    let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
+    // Gives the new mod's plugins their lines in the plugin list (new ones start switched off).
+    if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
+        let _ = plugins::sync(home, &game);
+    }
+    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len()}))
+}
+
+const MOD_MANIFEST: &str = ".nvf-mod.json";
+
+fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            list_files(root, &p, out);
+        } else if p.file_name().is_some_and(|n| n != MOD_MANIFEST) {
+            if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
         }
     }
-    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "manifest": manifest.to_string_lossy()}))
+}
+
+/// Names of the mod folders under the mods directory, sorted.
+fn installed_mods(home: &EngineHome) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home.mods())
+        .map(|d| d.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err("That is not a mod folder name.".into());
+    }
+    let dir = home.mods().join(name);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|_| "That mod is not installed.".to_string())?;
+    if !meta.is_dir() {
+        return Err("That mod is not installed.".into());
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(json!({"removed": name}))
+}
+
+/// The base game and its DLC plugins: always loaded, never moved or toggled from the launcher.
+fn is_official_plugin(name: &str) -> bool {
+    ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm"]
+        .iter().any(|p| p.eq_ignore_ascii_case(name))
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
@@ -597,32 +649,30 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Resolution values the engine accepts for `mobile-resolution` (engine/nvforever/src/mobile_performance.rs).
+const RESOLUTION_VALUES: [&str; 4] = ["Native (100%)", "67% (FSR)", "59% (FSR)", "50% (FSR)"];
+
 fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, String> {
-    let path = home.config_file();
-    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
-    let line = format!("{}={}", key, value);
-    // Prefer writing under [Settings]
-    if let Some(idx) = text.find("[Settings]") {
-        if let Some(end) = text[idx..].find("\n[") {
-            let section_end = idx + end;
-            if text[idx..section_end].contains(key) {
-                text = text.lines().map(|l| if l.starts_with(key) { line.as_str() } else { l }).collect::<Vec<_>>().join("\n");
-            } else {
-                text.insert_str(section_end, &format!("\n{}", line));
-            }
-        } else {
-            if !text.ends_with('\n') { text.push('\n'); }
-            text.push_str(&line);
-            text.push('\n');
-        }
-    } else {
-        if !text.ends_with('\n') && !text.is_empty() { text.push('\n'); }
-        text.push_str("[Settings]\n");
-        text.push_str(&line);
-        text.push('\n');
+    if key != "mobile-resolution" || !RESOLUTION_VALUES.contains(&value) {
+        return Err("That setting cannot be written from here.".into());
     }
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    launch::write_ini(home, false, |text| apply_settings(&text, &[(key, value)]))?;
     Ok(json!({"ok": true, "key": key, "value": value}))
+}
+
+/// `text` with each `key=value` set in `[Settings]` in one pass: section and key names match
+/// ignoring case, every other line, section and value is kept, and a file that used Windows
+/// line ends keeps them (`ini_set` alone writes `\n`).
+fn apply_settings(text: &str, edits: &[(&str, &str)]) -> String {
+    let crlf = text.contains("\r\n");
+    let mut out = text.to_string();
+    for (key, value) in edits {
+        out = ini_set(&out, "Settings", key, value);
+    }
+    if crlf {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    out
 }
 
 fn find_data_root(src: &Path) -> PathBuf {
@@ -656,45 +706,4 @@ fn has_game_content(dir: &Path) -> bool {
         }
     }
     false
-}
-
-fn copy_plugins_and_data(src: &Path, data: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(data)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let lower = name.to_string_lossy().to_lowercase();
-        let to = data.join(&name);
-        if entry.file_type()?.is_dir() {
-            if lower == "textures" || lower == "meshes" || lower == "sound" || lower == "music" || lower == "video" || lower == "shaders" {
-                copy_dir_recursive(&entry.path(), &to)?;
-            }
-        } else if lower.ends_with(".esp") || lower.ends_with(".esm") || lower.ends_with(".esl") || lower.ends_with(".bsa") {
-            std::fs::copy(entry.path(), &to)?;
-        }
-    }
-    Ok(())
-}
-
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                collect_files(root, &p, out);
-            } else if let Ok(rel) = p.strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace("\\", "/"));
-            }
-        }
-    }
-}
-
-pub fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
-    let dest = home.mods().join(name);
-    let manifest = dest.with_extension("manifest.json");
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
-    }
-    let _ = std::fs::remove_file(&manifest);
-    Ok(json!({"uninstalled": name}))
 }

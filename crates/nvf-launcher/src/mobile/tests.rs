@@ -386,3 +386,33 @@ fn android_revision_version_ordering_and_update_check() {
     let res = check_update("0.7.0-android-r10", &mut |_| Ok(releases_json.into())).unwrap();
     assert_eq!(res["available"], false);
 }
+
+#[test]
+fn apply_settings_keeps_other_lines_and_case_insensitive_names() {
+    let text = "[settings]\r\nFrame-Cap=0.2\r\nMobile-Resolution=50% (FSR)\r\n[Unrelated]\r\nkeep=yes\r\n";
+    let out = apply_settings(text, &[("mobile-resolution", "67% (FSR)")]);
+    assert_eq!(out, "[settings]\r\nFrame-Cap=0.2\r\nmobile-resolution=67% (FSR)\r\n[Unrelated]\r\nkeep=yes\r\n");
+}
+
+#[test]
+fn apply_settings_adds_missing_section_and_key() {
+    assert_eq!(apply_settings("[Game]\nA=1\n", &[("mobile-resolution", "Native (100%)")]),
+        "[Game]\nA=1\n\n[Settings]\nmobile-resolution=Native (100%)\n");
+    assert_eq!(apply_settings("[Settings]\nx=1\n[Other]\ny=2\n", &[("mobile-resolution", "50% (FSR)")]),
+        "[Settings]\nx=1\nmobile-resolution=50% (FSR)\n[Other]\ny=2\n");
+}
+
+#[test]
+fn only_listed_resolutions_are_accepted() {
+    assert!(RESOLUTION_VALUES.contains(&"59% (FSR)"));
+    assert!(!RESOLUTION_VALUES.contains(&"720p"));
+}
+
+#[test]
+fn uninstall_rejects_names_that_leave_the_mods_folder() {
+    let fixture = Fixture::new();
+    for bad in ["", ".", "..", "../x", "a/b", "a\\b"] {
+        let reply = fixture.call(json!({"action":"uninstall_mod", "name": bad}));
+        assert!(reply["error"].is_string(), "{bad:?} was accepted: {reply}");
+    }
+}

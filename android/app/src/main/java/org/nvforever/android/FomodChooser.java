@@ -23,6 +23,31 @@ public class FomodChooser {
         public List<String> folders = new ArrayList<>();
         public boolean selected;
     }
+    /** Entries ("src|dest") of the installer's requiredInstallFiles, always installed. */
+    public static List<String> requiredFiles(File xml) throws Exception {
+        List<String> out = new ArrayList<>();
+        try (FileInputStream in = new FileInputStream(xml)) {
+            XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
+            p.setInput(in, null);
+            boolean inRequired = false;
+            for (int e = p.getEventType(); e != XmlPullParser.END_DOCUMENT; e = p.next()) {
+                if (e == XmlPullParser.START_TAG) {
+                    String t = p.getName();
+                    if ("requiredInstallFiles".equals(t)) inRequired = true;
+                    else if (inRequired && ("file".equals(t) || "folder".equals(t))) {
+                        String src = p.getAttributeValue(null, "source");
+                        if (src != null) out.add(entry(src, p.getAttributeValue(null, "destination"), "file".equals(t)));
+                    }
+                } else if (e == XmlPullParser.END_TAG && "requiredInstallFiles".equals(p.getName())) inRequired = false;
+            }
+        }
+        return out;
+    }
+    /** "src|dest". A missing destination keeps the source path; an empty one means the Data root. */
+    static String entry(String src, String dest, boolean isFile) {
+        if (dest == null) return src;
+        return src + "|" + dest;
+    }
     public static class Group {
         public String name;
         public String type;
@@ -30,7 +55,7 @@ public class FomodChooser {
         public boolean isExclusive() {
             if (type == null) return false;
             String t = type.toLowerCase();
-            return t.contains("exactlyone") || t.contains("atmostone") || t.contains("selectexactlyone");
+            return t.contains("exactlyone") || t.contains("atmostone");
         }
     }
     public static class Step {
@@ -42,7 +67,9 @@ public class FomodChooser {
         List<Step> steps = new ArrayList<>();
         XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
         XmlPullParser p = factory.newPullParser();
-        p.setInput(new FileInputStream(xml), null); // honour BOM (UTF-8 or UTF-16)
+        FileInputStream stream = new FileInputStream(xml);
+        try {
+        p.setInput(stream, null); // honour BOM (UTF-8 or UTF-16)
         Step currentStep = null;
         Group currentGroup = null;
         Plugin currentPlugin = null;
@@ -68,20 +95,18 @@ public class FomodChooser {
                     currentGroup.plugins.add(currentPlugin);
                 } else if ("file".equals(tag) && currentPlugin != null) {
                     String src = p.getAttributeValue(null, "source");
-                    if (src != null) {
-                        String dest = p.getAttributeValue(null, "destination");
-                        currentPlugin.files.add(dest != null && !dest.isEmpty() ? src + "|" + dest : src);
-                    }
+                    if (src != null) currentPlugin.files.add(entry(src, p.getAttributeValue(null, "destination"), true));
                 } else if ("folder".equals(tag) && currentPlugin != null) {
                     String src = p.getAttributeValue(null, "source");
-                    if (src != null) {
-                        String dest = p.getAttributeValue(null, "destination");
-                        currentPlugin.folders.add(dest != null && !dest.isEmpty() ? src + "|" + dest : src);
-                    }
+                    if (src != null) currentPlugin.folders.add(entry(src, p.getAttributeValue(null, "destination"), false));
+                } else if ("type".equals(tag) && currentPlugin != null) {
+                    String n = p.getAttributeValue(null, "name");
+                    if ("Required".equals(n) || "Recommended".equals(n)) currentPlugin.selected = true;
                 }
             }
             event = p.next();
         }
+        } finally { stream.close(); }
         return steps;
     }
 
@@ -120,13 +145,14 @@ public class FomodChooser {
                         all.add(pl);
                         RadioButton rb = new RadioButton(activity);
                         rb.setText(pl.name);
+                        rg.addView(rb);
+                        if (pl.selected) rb.setChecked(true);
                         final Plugin fp = pl;
                         rb.setOnCheckedChangeListener((v, checked) -> {
                             if (checked) {
                                 for (Plugin other : g.plugins) other.selected = (other == fp);
                             }
                         });
-                        rg.addView(rb);
                     }
                     box.addView(rg);
                 } else {
@@ -135,6 +161,8 @@ public class FomodChooser {
                         CheckBox cb = new CheckBox(activity);
                         cb.setText(pl.name);
                         final Plugin fp = pl;
+                        if (g.type != null && g.type.equalsIgnoreCase("SelectAll")) { fp.selected = true; cb.setEnabled(false); }
+                        cb.setChecked(fp.selected);
                         cb.setOnCheckedChangeListener((v, checked) -> fp.selected = checked);
                         box.addView(cb);
                     }
