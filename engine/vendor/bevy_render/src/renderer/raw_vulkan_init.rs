@@ -212,7 +212,7 @@ fn vulkan_library_instance(
     let entry = match settings.vulkan_get_instance_proc_addr {
         // SAFETY: `set_vulkan_get_instance_proc_addr`'s caller promised a real loader entry point.
         Some(get_instance_proc_addr) => unsafe {
-            ash::Entry::from_static_fn(vk::StaticFn { get_instance_proc_addr })
+            ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr })
         },
         None => unsafe { ash::Entry::load_from(library) }
             .map_err(|e| format!("cannot load it: {e}"))?,
