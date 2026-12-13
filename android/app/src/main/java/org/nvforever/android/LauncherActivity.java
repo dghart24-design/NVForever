@@ -208,14 +208,38 @@ public final class LauncherActivity extends Activity {
                         tempArc.delete();
                     }
                     File fomodXml = findFomodXml(extractRoot);
-                    final String fomodStatus = (fomodXml != null) ? "FOMod found" : "No FOMod";
-                    runOnUiThread(() -> { if (launcher != null) launcher.message(fomodStatus); });
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
+                    if (fomodXml != null) {
+                        try {
+                            java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
+                            runOnUiThread(() -> {
+                                working(false, null);
+                                launcher.message("FOMod found. Opening options…");
+                                FomodChooser.show(LauncherActivity.this, steps, chosen -> {
+                                    File filtered = new File(getCacheDir(), "fomod-selected-" + System.currentTimeMillis());
+                                    filtered.mkdirs();
+                                    try {
+                                        for (FomodChooser.Plugin pl : chosen) {
+                                            for (String f : pl.files) copyRelative(extractRoot, filtered, f);
+                                            for (String f : pl.folders) copyRelative(extractRoot, filtered, f);
+                                        }
+                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ").");
+                                        launcher.installExtracted(filtered.getAbsolutePath(), finalName);
+                                    } catch (Exception ex) {
+                                        launcher.message("FOMod install failed: " + ex.getMessage());
+                                    }
+                                });
+                            });
+                            return;
+                        } catch (Exception ex) {
+                            runOnUiThread(() -> launcher.message("FOMod parse failed: " + ex.getMessage() + ". Installing all."));
+                        }
+                    }
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.message("Extracted " + fileCount + " files. Cache: " + finalPath);
+                        if (launcher != null) launcher.message("No FOMod. Extracted " + fileCount + " files. Cache: " + finalPath);
                         if (launcher != null) launcher.installExtracted(finalPath, finalName);
                     });
                 } catch (Exception e) {
