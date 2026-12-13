@@ -562,13 +562,18 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
     let root = find_data_root(src);
     copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
-    // Also copy plugins and Data content into the game Data folder so the plugin list can see them
-    if let Ok(ini) = std::fs::read_to_string(home.config_file()) {
-        if let Some(game) = launch::game_from_ini(&ini) {
-            let _ = copy_plugins_and_data(&root, &game.data);
-        }
-    }
-    Ok(json!({"installed": clean, "path": dest.to_string_lossy()}))
+    // Write a manifest with the relative file list (no Data copy)
+    let mut files = Vec::new();
+    collect_files(&dest, &dest, &mut files);
+    let manifest = dest.with_extension("manifest.json");
+    let man_json = serde_json::json!({
+        "name": clean,
+        "path": dest.to_string_lossy(),
+        "files": files,
+        "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    });
+    let _ = std::fs::write(&manifest, serde_json::to_string_pretty(&man_json).unwrap_or_default());
+    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "manifest": manifest.to_string_lossy()}))
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
@@ -663,4 +668,27 @@ fn copy_plugins_and_data(src: &Path, data: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect_files(root, &p, out);
+            } else if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace("\\", "/"));
+            }
+        }
+    }
+}
+
+pub fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
+    let dest = home.mods().join(name);
+    let manifest = dest.with_extension("manifest.json");
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(&manifest);
+    Ok(json!({"uninstalled": name}))
 }
