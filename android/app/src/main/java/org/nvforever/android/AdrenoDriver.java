@@ -90,6 +90,8 @@ public final class AdrenoDriver {
                 true
             );
             hookOk = ok;
+            long handle = nativeGetVulkanHandle();
+            Log.i(TAG, "Vulkan handle: " + handle);
             lastError = ok ? "" : "adrenotools_open_libvulkan returned false";
             Log.i(TAG, ok ? "Custom driver hook succeeded" : "Custom driver hook failed");
         } catch (UnsatisfiedLinkError e) {
@@ -103,6 +105,7 @@ public final class AdrenoDriver {
         }
     }
 
+    private static native long nativeGetVulkanHandle();
     private static native boolean nativeOpenLibvulkan(
         String nativeLibDir, String tmpDir, String hookDir,
         String driverName, String customDriverDir, boolean hookApp);
