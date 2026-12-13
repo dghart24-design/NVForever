@@ -161,24 +161,53 @@ public final class LauncherActivity extends Activity {
                     try (java.io.FileInputStream fis = new java.io.FileInputStream(tempArc)) {
                         mread = fis.read(magic);
                     }
-                    // Prefer bundled 7-Zip
-                    boolean extractedWith7z = false;
-                    File seven = getBundled7z();
-                    if (seven != null) {
-                        try {
-                            ProcessBuilder pb = new ProcessBuilder(seven.getAbsolutePath(), "x", "-y", "-o" + extractRoot.getAbsolutePath(), tempArc.getAbsolutePath());
-                            pb.redirectErrorStream(true);
-                            Process p = pb.start();
-                            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
-                            String line;
-                            while ((line = br.readLine()) != null) {
-                                final String msg = line.length() > 60 ? line.substring(0, 60) : line;
-                                runOnUiThread(() -> working(true, "7z: " + msg));
+                    // Prefer in-process extraction (Android blocks exec of files in app home)
+                    boolean extracted = false;
+                    String lowerName = displayName.toLowerCase();
+                    if (lowerName.endsWith(".7z")) {
+                        try (org.apache.commons.compress.archivers.sevenz.SevenZFile sz =
+                                 new org.apache.commons.compress.archivers.sevenz.SevenZFile(tempArc)) {
+                            org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry entry;
+                            int count = 0;
+                            while ((entry = sz.getNextEntry()) != null) {
+                                if (entry.isDirectory()) continue;
+                                String ename = entry.getName().replace("\\", "/");
+                                if (ename.contains("..")) continue;
+                                count++;
+                                final int c2 = count;
+                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
+                                runOnUiThread(() -> working(true, "7z (" + c2 + "): " + shortName));
+                                File outFile = new File(extractRoot, ename);
+                                outFile.getParentFile().mkdirs();
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                    byte[] buf = new byte[8192]; int n;
+                                    while ((n = sz.read(buf)) > 0) fos.write(buf, 0, n);
+                                }
                             }
-                            if (p.waitFor() == 0) extractedWith7z = true;
-                        } catch (Exception ignored) {}
+                            extracted = true;
+                        } catch (Exception e) { android.util.Log.w("NVF", "7z in-process failed", e); }
+                    } else if (lowerName.endsWith(".rar")) {
+                        try (com.github.junrar.Archive arch = new com.github.junrar.Archive(tempArc)) {
+                            com.github.junrar.rarfile.FileHeader fh;
+                            int count = 0;
+                            while ((fh = arch.nextFileHeader()) != null) {
+                                if (fh.isDirectory()) continue;
+                                String ename = fh.getFileName().replace("\\", "/");
+                                if (ename.contains("..")) continue;
+                                count++;
+                                final int c2 = count;
+                                final String shortName = ename.length() > 36 ? "..." + ename.substring(ename.length()-33) : ename;
+                                runOnUiThread(() -> working(true, "rar (" + c2 + "): " + shortName));
+                                File outFile = new File(extractRoot, ename);
+                                outFile.getParentFile().mkdirs();
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                                    arch.extractFile(fh, fos);
+                                }
+                            }
+                            extracted = true;
+                        } catch (Exception e) { android.util.Log.w("NVF", "rar in-process failed", e); }
                     }
-                    if (!extractedWith7z) {
+                    if (!extracted) {
                         // Java fallback
                         try (java.io.FileInputStream in = new java.io.FileInputStream(tempArc)) {
                             boolean isZip = mread >= 2 && magic[0] == 'P' && magic[1] == 'K';
@@ -222,8 +251,14 @@ public final class LauncherActivity extends Activity {
                                     filtered.mkdirs();
                                     try {
                                         for (FomodChooser.Plugin pl : chosen) {
-                                            for (String f : pl.files) copyRelative(extractRoot, filtered, f);
-                                            for (String f : pl.folders) copyRelative(extractRoot, filtered, f);
+                                            for (String entry : pl.files) {
+                                                String[] parts = entry.split("\\|", 2);
+                                                copyRelative(extractRoot, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                            }
+                                            for (String entry : pl.folders) {
+                                                String[] parts = entry.split("\\|", 2);
+                                                copyRelative(extractRoot, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                            }
                                         }
                                         launcher.message("Installing selected FOMod options (" + chosen.size() + ").");
                                         launcher.installExtracted(filtered.getAbsolutePath(), finalName);
@@ -442,11 +477,11 @@ public final class LauncherActivity extends Activity {
         }
     }
 
-    private void copyRelative(File srcRoot, File destRoot, String rel) throws java.io.IOException {
-        if (rel == null || rel.contains("..")) return;
-        File src = new File(srcRoot, rel);
+    private void copyRelative(File srcRoot, File destRoot, String srcRel, String destRel) throws java.io.IOException {
+        if (srcRel == null || srcRel.contains("..") || destRel == null || destRel.contains("..")) return;
+        File src = new File(srcRoot, srcRel);
         if (!src.exists()) return;
-        File dest = new File(destRoot, rel);
+        File dest = new File(destRoot, destRel);
         if (src.isDirectory()) {
             copyDir(src, dest);
         } else {
