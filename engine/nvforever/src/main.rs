@@ -2209,17 +2209,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Use a custom Turnip/Adreno Vulkan library if the JNI hook wrote a path
         if let Ok(path) = std::env::var("NVF_CUSTOM_VULKAN") {
             if !path.is_empty() && std::path::Path::new(&path).exists() {
-                let mut settings = bevy_render::renderer::RawVulkanInitSettings::default();
+                let mut settings = bevy::render::renderer::RawVulkanInitSettings::default();
                 // SAFETY: path points to a Vulkan loader library that remains loaded
                 unsafe {
                     settings.set_vulkan_library(std::path::PathBuf::from(path), |result| {
                         if let Err(why) = result {
-                            bevy_log::warn!("custom Vulkan library failed: {why}");
+                            warn!("custom Vulkan library failed: {why}");
                         }
                     });
                 }
                 app.insert_resource(settings);
-                bevy_log::info!("custom Vulkan library requested from NVF_CUSTOM_VULKAN");
+                info!("custom Vulkan library requested from NVF_CUSTOM_VULKAN");
             }
         }
     }
