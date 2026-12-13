@@ -239,8 +239,15 @@ public final class LauncherActivity extends Activity {
                     }
                     runOnUiThread(() -> {
                         working(false, null);
-                        if (launcher != null) launcher.message("No FOMod. Extracted " + fileCount + " files. Cache: " + finalPath);
-                        if (launcher != null) launcher.installExtracted(finalPath, finalName);
+                        new android.app.AlertDialog.Builder(LauncherActivity.this)
+                            .setTitle("Install mod")
+                            .setMessage("No FOMod options found. Install all " + fileCount + " files from this archive into the game Data folder?")
+                            .setPositiveButton("Install all", (d, w) -> {
+                                launcher.message("Installing into game Data…");
+                                launcher.installExtracted(finalPath, finalName);
+                            })
+                            .setNegativeButton("Cancel", null)
+                            .show();
                     });
                 } catch (Exception e) {
                     runOnUiThread(() -> {
