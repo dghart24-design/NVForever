@@ -562,6 +562,11 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
     let root = find_data_root(src);
     copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
+    // Also copy plugins and Data content into the game Data folder so the plugin list can see them
+    if let Some(game) = game_ready(home) {
+        let data = game.data();
+        copy_plugins_and_data(&root, &data).map_err(|e| e.to_string())?;
+    }
     Ok(json!({"installed": clean, "path": dest.to_string_lossy()}))
 }
 
@@ -630,3 +635,23 @@ fn has_game_content(dir: &Path) -> bool {
     false
 }
 
+fn game_ready(home: &EngineHome) -> Option<fnv_install::Game> {
+    fnv_install::Game::open(home.game()).ok()
+}
+fn copy_plugins_and_data(src: &Path, data: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(data)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_lowercase();
+        let to = data.join(&name);
+        if entry.file_type()?.is_dir() {
+            if lower == "textures" || lower == "meshes" || lower == "sound" || lower == "music" || lower == "video" || lower == "shaders" {
+                copy_dir_recursive(&entry.path(), &to)?;
+            }
+        } else if lower.ends_with(".esp") || lower.ends_with(".esm") || lower.ends_with(".esl") || lower.ends_with(".bsa") {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
