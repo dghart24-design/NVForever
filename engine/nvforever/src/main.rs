@@ -2206,6 +2206,22 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     {
         app.insert_resource(bevy::winit::WinitSettings::mobile());
         app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin));
+        // Use a custom Turnip/Adreno Vulkan library if the JNI hook wrote a path
+        if let Ok(path) = std::env::var("NVF_CUSTOM_VULKAN") {
+            if !path.is_empty() && std::path::Path::new(&path).exists() {
+                let mut settings = bevy_render::renderer::RawVulkanInitSettings::default();
+                // SAFETY: path points to a Vulkan loader library that remains loaded
+                unsafe {
+                    settings.set_vulkan_library(std::path::PathBuf::from(path), |result| {
+                        if let Err(why) = result {
+                            bevy_log::warn!("custom Vulkan library failed: {why}");
+                        }
+                    });
+                }
+                app.insert_resource(settings);
+                bevy_log::info!("custom Vulkan library requested from NVF_CUSTOM_VULKAN");
+            }
+        }
     }
     // NVF_FIXED_FRAME_TIME_MS=<ms>: every frame moves the clocks on by that much, whatever the
     // real frame took (Bevy's `TimeUpdateStrategy::ManualDuration`, set before Bevy's time
