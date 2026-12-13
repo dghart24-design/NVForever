@@ -562,7 +562,7 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
     std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
     let root = find_data_root(src);
     copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
-    Ok(json!({"installed": clean, "path": dest}))
+    Ok(json!({"installed": clean, "path": dest.to_string_lossy()}))
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
