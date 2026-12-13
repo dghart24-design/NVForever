@@ -2207,9 +2207,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.insert_resource(bevy::winit::WinitSettings::mobile());
         app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin));
         // Use a custom Turnip/Adreno Vulkan library if the JNI hook wrote a path
+        #[cfg(feature = "raw_vulkan_init")]
         if let Ok(path) = std::env::var("NVF_CUSTOM_VULKAN") {
             if !path.is_empty() && std::path::Path::new(&path).exists() {
-                let mut settings = bevy::render::renderer::RawVulkanInitSettings::default();
+                let mut settings = bevy_render::renderer::raw_vulkan_init::RawVulkanInitSettings::default();
                 // SAFETY: path points to a Vulkan loader library that remains loaded
                 unsafe {
                     settings.set_vulkan_library(std::path::PathBuf::from(path), |result| {
