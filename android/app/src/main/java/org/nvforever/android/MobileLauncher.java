@@ -854,7 +854,7 @@ final class MobileLauncher {
         add(res, label("Render resolution (applies on next launch)", 15, text));
         add(res, tap("1080p (native)", true, true, () -> setResolution("1080")));
         add(res, tap("720p (better frame rate)", true, true, () -> setResolution("720")));
-        add(content, res);
+        // card() already added res to content
 
         try {
         JSONArray rows = model.getJSONArray("rows");
