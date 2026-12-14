@@ -92,7 +92,12 @@ public class FomodChooser {
                 } else if ("flag".equals(tag) && currentPlugin != null) {
                     String fn = p.getAttributeValue(null, "name");
                     String fv = p.getAttributeValue(null, "value");
-                    if (fn != null && fv != null) currentPlugin.flags.put(fn, fv);
+                    if (fv == null) {
+                        // conditionFlags stores the value as element text: <flag name="SS">1</flag>
+                        event = p.next();
+                        if (event == XmlPullParser.TEXT) fv = p.getText();
+                    }
+                    if (fn != null && fv != null) currentPlugin.flags.put(fn, fv.trim());
                 } else if ("plugin".equals(tag) && currentGroup != null) {
                     currentPlugin = new Plugin();
                     currentPlugin.name = p.getAttributeValue(null, "name");

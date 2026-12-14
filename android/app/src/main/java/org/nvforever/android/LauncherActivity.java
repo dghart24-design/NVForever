@@ -147,8 +147,14 @@ public final class LauncherActivity extends Activity {
                             int n;
                             while ((n = raw.read(buf)) > 0) fos.write(buf, 0, n);
                         }
-                        ArchiveExtractor.extract(tempArc, extractRoot, (c, nm) ->
-                            runOnUiThread(() -> { if (launcher != null) launcher.message("Extracting (" + c + "): " + nm); }));
+                        try {
+                            ArchiveExtractor.extract(tempArc, extractRoot, (c, nm) ->
+                                runOnUiThread(() -> { if (launcher != null) launcher.message("Extracting (" + c + "): " + nm); }));
+                        } catch (OutOfMemoryError oom) {
+                            throw new IOException("Archive is too large to extract on this device (out of memory).");
+                        } catch (Throwable t) {
+                            throw new IOException("Extraction failed: " + (t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage()));
+                        }
                     } catch (IOException ex) {
                         deleteRecursive(extractRoot);
                         throw ex;
@@ -196,6 +202,11 @@ public final class LauncherActivity extends Activity {
                                             }
                                         }
                                         int selectedCount = countFiles(filtered);
+                                        if (selectedCount == 0) {
+                                            // Nothing matched: copy usable content so the install is not empty
+                                            copyUsableContent(fomodBase, filtered);
+                                            selectedCount = countFiles(filtered);
+                                        }
                                         if (selectedCount < 3) {
                                             new android.app.AlertDialog.Builder(LauncherActivity.this)
                                                 .setTitle("FOMod produced few files")
