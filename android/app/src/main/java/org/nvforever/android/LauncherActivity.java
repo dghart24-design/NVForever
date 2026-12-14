@@ -259,7 +259,7 @@ public final class LauncherActivity extends Activity {
                         working(false, null);
                         new android.app.AlertDialog.Builder(LauncherActivity.this)
                             .setTitle("Install mod")
-                            .setMessage("No FOMod options found. Install all " + fileCount + " files from this archive as a mod? Files go to NVForever's own mods folder; the game folder is not touched.")
+                            .setMessage("This archive has no FOMod installer. Install all " + fileCount + " files (including any .esp and asset folders) as a mod? Files go to NVForever's own mods folder; the game folder is not touched.")
                             .setPositiveButton("Install all", (d, w) -> {
                                 launcher.message("Installing mod…");
                                 launcher.installExtracted(finalPath, finalName, () -> deleteRecursive(extractRoot));
@@ -642,5 +642,18 @@ public final class LauncherActivity extends Activity {
             try { copyRelative(from, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
         }
         return true;
+    }
+
+    /** Copies .esp/.esm/.esl files that sit at the FOMod base (not inside option folders). */
+    private void pullRootPlugins(File srcRoot, File destRoot) {
+        File[] kids = srcRoot.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (!k.isFile()) continue;
+            String n = k.getName().toLowerCase();
+            if (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) {
+                try { copyRelative(srcRoot, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
+            }
+        }
     }
 }
