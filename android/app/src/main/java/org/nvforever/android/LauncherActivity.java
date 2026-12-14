@@ -188,11 +188,28 @@ public final class LauncherActivity extends Activity {
                                         }
                                         int selectedCount = countFiles(filtered);
                                         if (selectedCount < 3) {
-                                            // FOMod options produced almost nothing: fall back to the usable archive content
-                                            launcher.message("FOMod options selected few files. Installing usable content from the archive.");
-                                            copyUsableContent(fomodBase, filtered);
+                                            new android.app.AlertDialog.Builder(LauncherActivity.this)
+                                                .setTitle("FOMod produced few files")
+                                                .setMessage("The selected options only produced " + selectedCount + " files. Install all usable content from the archive instead? (Recommended for most FOMods that do not list every file.)")
+                                                .setPositiveButton("Install all usable", (d, w) -> {
+                                                    try { copyUsableContent(fomodBase, filtered); } catch (Exception ignored) {}
+                                                    launcher.message("Installing usable content (" + countFiles(filtered) + " files).");
+                                                    launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
+                                                        deleteRecursive(filtered);
+                                                        deleteRecursive(extractRoot);
+                                                    });
+                                                })
+                                                .setNegativeButton("Install only selected", (d, w) -> {
+                                                    launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + selectedCount + " files).");
+                                                    launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
+                                                        deleteRecursive(filtered);
+                                                        deleteRecursive(extractRoot);
+                                                    });
+                                                })
+                                                .show();
+                                            return;
                                         }
-                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + countFiles(filtered) + " files).");
+                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + selectedCount + " files).");
                                         launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
                                             deleteRecursive(filtered);
                                             deleteRecursive(extractRoot);
@@ -468,6 +485,8 @@ public final class LauncherActivity extends Activity {
         String s = ArchiveExtractor.cleanName(srcRel);
         if (s == null || destRel == null) return;
         String d = destRel.replace('\\', '/');
+        while (d.startsWith("/")) d = d.substring(1);
+        if (d.equals(".") || d.equals("./")) d = "";
         if (!d.isEmpty() && ArchiveExtractor.cleanName(d) == null) return;
         File src = resolveCaseInsensitive(srcRoot, s);
         if (src == null) return;
