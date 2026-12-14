@@ -215,10 +215,11 @@ public final class LauncherActivity extends Activity {
                                             copyUsableContent(fomodBase, filtered);
                                             selectedCount = countFiles(filtered);
                                         }
-                                        if (selectedCount < 3) {
+                                        final int finalCount = selectedCount;
+                                        if (finalCount < 3) {
                                             new android.app.AlertDialog.Builder(LauncherActivity.this)
                                                 .setTitle("FOMod produced few files")
-                                                .setMessage("The selected options only produced " + selectedCount + " files. Install all usable content from the archive instead? (Recommended for most FOMods that do not list every file.)")
+                                                .setMessage("The selected options only produced " + finalCount + " files. Install all usable content from the archive instead? (Recommended for most FOMods that do not list every file.)")
                                                 .setPositiveButton("Install all usable", (d, w) -> {
                                                     try { copyUsableContent(fomodBase, filtered); } catch (Exception ignored) {}
                                                     launcher.message("Installing usable content (" + countFiles(filtered) + " files).");
@@ -228,7 +229,7 @@ public final class LauncherActivity extends Activity {
                                                     });
                                                 })
                                                 .setNegativeButton("Install only selected", (d, w) -> {
-                                                    launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + selectedCount + " files).");
+                                                    launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + finalCount + " files).");
                                                     launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
                                                         deleteRecursive(filtered);
                                                         deleteRecursive(extractRoot);
