@@ -138,7 +138,10 @@ public final class LauncherActivity extends Activity {
                     if (extractRoot.exists()) deleteRecursive(extractRoot);
                     extractRoot.mkdirs();
                     String displayName = modDisplayName(uri);
-                    File tempArc = new File(getCacheDir(), "mod-src-" + System.currentTimeMillis());
+                    // Large mods: prefer external cache so internal storage and heap stay free
+                    File cacheBase = getExternalCacheDir();
+                    if (cacheBase == null) cacheBase = getCacheDir();
+                    File tempArc = new File(cacheBase, "mod-src-" + System.currentTimeMillis());
                     try {
                         try (InputStream raw = getContentResolver().openInputStream(uri);
                              java.io.FileOutputStream fos = new java.io.FileOutputStream(tempArc)) {
@@ -146,6 +149,11 @@ public final class LauncherActivity extends Activity {
                             byte[] buf = new byte[65536];
                             int n;
                             while ((n = raw.read(buf)) > 0) fos.write(buf, 0, n);
+                        }
+                        long arcSize = tempArc.length();
+                        if (arcSize > 50L * 1024 * 1024) {
+                            runOnUiThread(() -> { if (launcher != null) launcher.message("Large archive (" + (arcSize/1024/1024) + " MB). Extracting with low memory mode…"); });
+                            System.gc();
                         }
                         try {
                             ArchiveExtractor.extract(tempArc, extractRoot, (c, nm) ->

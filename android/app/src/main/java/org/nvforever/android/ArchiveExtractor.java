@@ -109,7 +109,7 @@ final class ArchiveExtractor {
                 File out = target(entry.getName());
                 if (out == null) continue;
                 try (FileOutputStream fos = new FileOutputStream(out)) {
-                    byte[] buf = new byte[65536];
+                    byte[] buf = new byte[32768];
                     int n;
                     while ((n = sz.read(buf)) > 0) {
                         total += n;
@@ -117,6 +117,7 @@ final class ArchiveExtractor {
                         fos.write(buf, 0, n);
                     }
                 }
+                if (total % (32L << 20) < 32768) System.gc();
             }
         }
     }
