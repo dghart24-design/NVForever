@@ -214,7 +214,10 @@ final class MobileLauncher {
                 busy = false;
                 try { state = object("state"); } catch (Exception ignored) { /* keep the old state */ }
                 message(text);
-                renderHere();
+                try { renderHere(); } catch (Throwable t) {
+                    message("Installed, but the list could not refresh: " + t.getMessage());
+                    android.util.Log.e("NVFLauncher", "render after install", t);
+                }
             });
         }, "nvf-mod-install").start();
     }

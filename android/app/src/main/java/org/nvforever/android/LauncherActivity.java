@@ -176,6 +176,15 @@ public final class LauncherActivity extends Activity {
                                         }
                                         // Always include loose plugins from the archive so they appear in the load order
                                         pullLoosePlugins(fomodBase, filtered);
+                                        // Collect flags from selected plugins and apply conditionalFileInstalls
+                                        java.util.Map<String, String> flags = new java.util.HashMap<>();
+                                        for (FomodChooser.Plugin pl : chosen) flags.putAll(pl.flags);
+                                        try {
+                                            for (String entry : FomodChooser.conditionalFiles(fomodXml, flags)) {
+                                                String[] parts = entry.split("\\|", 2);
+                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
+                                            }
+                                        } catch (Exception ignored) {}
                                         for (FomodChooser.Plugin pl : chosen) {
                                             for (String entry : pl.files) {
                                                 String[] parts = entry.split("\\|", 2);

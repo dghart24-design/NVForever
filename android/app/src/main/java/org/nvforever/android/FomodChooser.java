@@ -21,6 +21,7 @@ public class FomodChooser {
         public String description;
         public List<String> files = new ArrayList<>();
         public List<String> folders = new ArrayList<>();
+        public java.util.Map<String, String> flags = new java.util.HashMap<>();
         public boolean selected;
     }
     /** Entries ("src|dest") of the installer's requiredInstallFiles, always installed. */
@@ -88,9 +89,14 @@ public class FomodChooser {
                     currentGroup.type = p.getAttributeValue(null, "type");
                     if (currentGroup.name == null) currentGroup.name = "Options";
                     currentStep.groups.add(currentGroup);
+                } else if ("flag".equals(tag) && currentPlugin != null) {
+                    String fn = p.getAttributeValue(null, "name");
+                    String fv = p.getAttributeValue(null, "value");
+                    if (fn != null && fv != null) currentPlugin.flags.put(fn, fv);
                 } else if ("plugin".equals(tag) && currentGroup != null) {
                     currentPlugin = new Plugin();
                     currentPlugin.name = p.getAttributeValue(null, "name");
+                    currentPlugin.flags = new java.util.HashMap<>();
                     if (currentPlugin.name == null) currentPlugin.name = "Option";
                     currentGroup.plugins.add(currentPlugin);
                 } else if ("file".equals(tag) && currentPlugin != null) {
@@ -179,5 +185,38 @@ public class FomodChooser {
                 onConfirm.accept(chosen);
             })
             .show();
+    }
+
+    /** Files from conditionalFileInstalls whose flag conditions match the selected plugins. */
+    public static java.util.List<String> conditionalFiles(File xml, java.util.Map<String, String> flags) throws Exception {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
+        XmlPullParser p = factory.newPullParser();
+        try (FileInputStream stream = new FileInputStream(xml)) {
+            p.setInput(stream, null);
+            boolean inConditional = false, inPattern = false, patternMatch = false;
+            int event = p.getEventType();
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG) {
+                    String tag = p.getName();
+                    if ("conditionalFileInstalls".equals(tag)) inConditional = true;
+                    else if (inConditional && "pattern".equals(tag)) { inPattern = true; patternMatch = true; }
+                    else if (inPattern && "flagDependency".equals(tag)) {
+                        String fn = p.getAttributeValue(null, "flag");
+                        String fv = p.getAttributeValue(null, "value");
+                        if (fn != null && !fv.equals(flags.get(fn))) patternMatch = false;
+                    } else if (inPattern && patternMatch && ("file".equals(tag) || "folder".equals(tag))) {
+                        String src = p.getAttributeValue(null, "source");
+                        if (src != null) out.add(entry(src, p.getAttributeValue(null, "destination"), "file".equals(tag)));
+                    }
+                } else if (event == XmlPullParser.END_TAG) {
+                    String tag = p.getName();
+                    if ("pattern".equals(tag)) { inPattern = false; patternMatch = false; }
+                    else if ("conditionalFileInstalls".equals(tag)) inConditional = false;
+                }
+                event = p.next();
+            }
+        }
+        return out;
     }
 }
