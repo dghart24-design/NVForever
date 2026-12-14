@@ -186,7 +186,13 @@ public final class LauncherActivity extends Activity {
                                                 copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                             }
                                         }
-                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ").");
+                                        int selectedCount = countFiles(filtered);
+                                        if (selectedCount < 3) {
+                                            // FOMod options produced almost nothing: fall back to the usable archive content
+                                            launcher.message("FOMod options selected few files. Installing usable content from the archive.");
+                                            copyUsableContent(fomodBase, filtered);
+                                        }
+                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + countFiles(filtered) + " files).");
                                         launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
                                             deleteRecursive(filtered);
                                             deleteRecursive(extractRoot);
@@ -565,6 +571,18 @@ public final class LauncherActivity extends Activity {
             } else if (k.isDirectory() && !k.getName().equalsIgnoreCase("fomod")) {
                 pullLoosePlugins(k, destRoot);
             }
+        }
+    }
+
+    private void copyUsableContent(File srcRoot, File destRoot) {
+        File data = new File(srcRoot, "Data");
+        File from = data.isDirectory() ? data : srcRoot;
+        File[] kids = from.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            String n = k.getName().toLowerCase();
+            if (n.equals("fomod") || n.equals("meta") || n.startsWith(".")) continue;
+            try { copyRelative(from, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
         }
     }
 }
