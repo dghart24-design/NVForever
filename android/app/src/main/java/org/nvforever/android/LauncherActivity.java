@@ -197,6 +197,7 @@ public final class LauncherActivity extends Activity {
                                                 copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                             }
                                         } catch (Exception ignored) {}
+                                        pullRootPlugins(fomodBase, filtered);
                                         for (FomodChooser.Plugin pl : chosen) {
                                             for (String entry : pl.files) {
                                                 String[] parts = entry.split("\\|", 2);
