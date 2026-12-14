@@ -582,9 +582,19 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
         "files": files.iter().take(5000).collect::<Vec<_>>(),
     });
     let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
-    // Gives the new mod's plugins their lines in the plugin list (new ones start switched off).
+    // Gives the new mod's plugins their lines and turns them on.
     if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
-        let _ = plugins::sync(home, &game);
+        if let Ok(sync) = plugins::sync(home, &game) {
+            if !sync.added.is_empty() {
+                let mut list = plugin_list(home).unwrap_or_default();
+                for name in &sync.added {
+                    if let Some(e) = list.entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(name)) {
+                        if !is_official_plugin(&e.name) { e.active = true; }
+                    }
+                }
+                let _ = std::fs::write(home.plugins_file(), list.to_text());
+            }
+        }
     }
     Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len()}))
 }

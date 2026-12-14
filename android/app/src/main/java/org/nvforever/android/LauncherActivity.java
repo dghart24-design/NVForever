@@ -174,6 +174,8 @@ public final class LauncherActivity extends Activity {
                                             String[] parts = entry.split("\\|", 2);
                                             copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                         }
+                                        // Always include loose plugins from the archive so they appear in the load order
+                                        pullLoosePlugins(fomodBase, filtered);
                                         for (FomodChooser.Plugin pl : chosen) {
                                             for (String entry : pl.files) {
                                                 String[] parts = entry.split("\\|", 2);
@@ -551,5 +553,18 @@ public final class LauncherActivity extends Activity {
             }
         }
         return null;
+    }
+
+    private void pullLoosePlugins(File srcRoot, File destRoot) {
+        File[] kids = srcRoot.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            String n = k.getName().toLowerCase();
+            if (k.isFile() && (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl"))) {
+                try { copyRelative(srcRoot, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
+            } else if (k.isDirectory() && !k.getName().equalsIgnoreCase("fomod")) {
+                pullLoosePlugins(k, destRoot);
+            }
+        }
     }
 }
