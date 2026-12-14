@@ -188,8 +188,6 @@ public final class LauncherActivity extends Activity {
                                             String[] parts = entry.split("\\|", 2);
                                             copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                         }
-                                        // Always include loose plugins from the archive so they appear in the load order
-                                        pullLoosePlugins(fomodBase, filtered);
                                         // Collect flags from selected plugins and apply conditionalFileInstalls
                                         java.util.Map<String, String> flags = new java.util.HashMap<>();
                                         for (FomodChooser.Plugin pl : chosen) flags.putAll(pl.flags);
@@ -210,11 +208,13 @@ public final class LauncherActivity extends Activity {
                                             }
                                         }
                                         int selectedCount = countFiles(filtered);
-                                        if (selectedCount == 0) {
-                                            // Nothing matched: copy usable content so the install is not empty
-                                            copyUsableContent(fomodBase, filtered);
-                                            selectedCount = countFiles(filtered);
+                                        if (selectedCount == 0 && !copyUsableContent(fomodBase, filtered)) {
+                                            launcher.message("Nothing was installed: the options you picked list no files, and this FOMOD has no plain Data folder to fall back on. Its installer may need conditions this launcher cannot evaluate.");
+                                            deleteRecursive(filtered);
+                                            deleteRecursive(extractRoot);
+                                            return;
                                         }
+                                        selectedCount = countFiles(filtered);
                                         final int finalCount = selectedCount;
                                         if (finalCount < 3) {
                                             new android.app.AlertDialog.Builder(LauncherActivity.this)
@@ -609,28 +609,38 @@ public final class LauncherActivity extends Activity {
         return null;
     }
 
-    private void pullLoosePlugins(File srcRoot, File destRoot) {
-        File[] kids = srcRoot.listFiles();
-        if (kids == null) return;
+    /** Folder names a Data root can hold; used to tell a real Data layout from a FOMOD's option folders. */
+    private static final java.util.Set<String> DATA_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
+        "meshes", "textures", "sound", "music", "video", "shaders", "scripts", "menus", "interface", "lodsettings",
+        "nvse", "fose", "obse", "config", "strings", "facegen", "grass", "trees", "seq", "ini", "calientetools"));
+
+    private static boolean looksLikeData(File dir) {
+        File[] kids = dir.listFiles();
+        if (kids == null) return false;
         for (File k : kids) {
             String n = k.getName().toLowerCase();
-            if (k.isFile() && (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl"))) {
-                try { copyRelative(srcRoot, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
-            } else if (k.isDirectory() && !k.getName().equalsIgnoreCase("fomod")) {
-                pullLoosePlugins(k, destRoot);
-            }
+            if (k.isDirectory() && DATA_NAMES.contains(n)) return true;
+            if (k.isFile() && (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl") || n.endsWith(".bsa"))) return true;
         }
+        return false;
     }
 
-    private void copyUsableContent(File srcRoot, File destRoot) {
+    /**
+     * Fallback when a FOMOD's choices produced nothing: copies the archive's Data layout, but only when it
+     * has one. A FOMOD's option folders are never copied wholesale (that would install every option).
+     * Returns false when there was nothing safe to copy.
+     */
+    private boolean copyUsableContent(File srcRoot, File destRoot) {
         File data = new File(srcRoot, "Data");
-        File from = data.isDirectory() ? data : srcRoot;
+        File from = data.isDirectory() ? data : (looksLikeData(srcRoot) ? srcRoot : null);
+        if (from == null) return false;
         File[] kids = from.listFiles();
-        if (kids == null) return;
+        if (kids == null) return false;
         for (File k : kids) {
             String n = k.getName().toLowerCase();
             if (n.equals("fomod") || n.equals("meta") || n.startsWith(".")) continue;
             try { copyRelative(from, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
         }
+        return true;
     }
 }

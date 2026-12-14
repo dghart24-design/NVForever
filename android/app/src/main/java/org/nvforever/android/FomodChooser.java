@@ -74,11 +74,19 @@ public class FomodChooser {
         Step currentStep = null;
         Group currentGroup = null;
         Plugin currentPlugin = null;
+        boolean inPatterns = false;
         int event = p.getEventType();
         while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
+            if (event == XmlPullParser.END_TAG) {
+                String end = p.getName();
+                if ("plugin".equals(end)) currentPlugin = null;       // later <file>s (conditionalFileInstalls) belong to no plugin
+                else if ("group".equals(end)) currentGroup = null;
+                else if ("installStep".equals(end)) currentStep = null;
+                else if ("patterns".equals(end)) inPatterns = false;
+            } else if (event == XmlPullParser.START_TAG) {
                 String tag = p.getName();
-                if ("installStep".equals(tag)) {
+                if ("patterns".equals(tag)) inPatterns = true;
+                else if ("installStep".equals(tag)) {
                     currentStep = new Step();
                     currentStep.name = p.getAttributeValue(null, "name");
                     if (currentStep.name == null) currentStep.name = "Step";
@@ -110,7 +118,8 @@ public class FomodChooser {
                 } else if ("folder".equals(tag) && currentPlugin != null) {
                     String src = p.getAttributeValue(null, "source");
                     if (src != null) currentPlugin.folders.add(entry(src, p.getAttributeValue(null, "destination"), false));
-                } else if ("type".equals(tag) && currentPlugin != null) {
+                } else if (("type".equals(tag) || "defaultType".equals(tag)) && currentPlugin != null && !inPatterns) {
+                    // Only the plugin's own descriptor counts; a <type> inside <patterns> depends on flags/files.
                     String n = p.getAttributeValue(null, "name");
                     if ("Required".equals(n) || "Recommended".equals(n)) currentPlugin.selected = true;
                 }
@@ -195,31 +204,36 @@ public class FomodChooser {
     /** Files from conditionalFileInstalls whose flag conditions match the selected plugins. */
     public static java.util.List<String> conditionalFiles(File xml, java.util.Map<String, String> flags) throws Exception {
         java.util.List<String> out = new java.util.ArrayList<>();
-        XmlPullParserFactory factory = XmlPullParserFactory.newInstance();
-        XmlPullParser p = factory.newPullParser();
+        XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
         try (FileInputStream stream = new FileInputStream(xml)) {
             p.setInput(stream, null);
-            boolean inConditional = false, inPattern = false, patternMatch = false;
-            int event = p.getEventType();
-            while (event != XmlPullParser.END_DOCUMENT) {
+            boolean inConditional = false, inPattern = false, patternMatch = false, any = false, all = true, or = false;
+            int depDepth = 0;
+            for (int event = p.getEventType(); event != XmlPullParser.END_DOCUMENT; event = p.next()) {
                 if (event == XmlPullParser.START_TAG) {
                     String tag = p.getName();
                     if ("conditionalFileInstalls".equals(tag)) inConditional = true;
-                    else if (inConditional && "pattern".equals(tag)) { inPattern = true; patternMatch = true; }
-                    else if (inPattern && "flagDependency".equals(tag)) {
+                    else if (inConditional && "pattern".equals(tag)) { inPattern = true; patternMatch = true; any = false; all = true; or = false; depDepth = 0; }
+                    else if (inPattern && "dependencies".equals(tag)) {
+                        if (depDepth++ == 0) or = "Or".equalsIgnoreCase(p.getAttributeValue(null, "operator"));
+                    } else if (inPattern && "flagDependency".equals(tag)) {
                         String fn = p.getAttributeValue(null, "flag");
                         String fv = p.getAttributeValue(null, "value");
-                        if (fn != null && !fv.equals(flags.get(fn))) patternMatch = false;
-                    } else if (inPattern && patternMatch && ("file".equals(tag) || "folder".equals(tag))) {
+                        boolean ok = fn != null && fv != null && fv.equals(flags.get(fn));
+                        any |= ok;
+                        all &= ok;
+                    } else if (inPattern && ("file".equals(tag) || "folder".equals(tag)) && depDepth == 0 && patternMatch) {
                         String src = p.getAttributeValue(null, "source");
                         if (src != null) out.add(entry(src, p.getAttributeValue(null, "destination"), "file".equals(tag)));
                     }
                 } else if (event == XmlPullParser.END_TAG) {
                     String tag = p.getName();
-                    if ("pattern".equals(tag)) { inPattern = false; patternMatch = false; }
+                    if (inPattern && "dependencies".equals(tag) && --depDepth == 0) {
+                        // Or: any flag matches; And: all match. No flag conditions at all means the pattern applies.
+                        patternMatch = or ? (any || all) : all;
+                    } else if ("pattern".equals(tag)) inPattern = false;
                     else if ("conditionalFileInstalls".equals(tag)) inConditional = false;
                 }
-                event = p.next();
             }
         }
         return out;

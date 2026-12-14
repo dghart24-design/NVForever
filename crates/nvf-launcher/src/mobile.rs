@@ -707,13 +707,15 @@ fn find_data_root(src: &Path) -> PathBuf {
     src.to_path_buf()
 }
 fn has_game_content(dir: &Path) -> bool {
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            if name == "textures" || name == "meshes" || name.ends_with(".esp") || name.ends_with(".esm") || name.ends_with(".esl") {
-                return true;
-            }
-        }
-    }
-    false
+    const DATA_NAMES: [&str; 21] = [
+        "meshes", "textures", "sound", "music", "video", "shaders", "scripts", "menus", "interface", "lodsettings",
+        "nvse", "fose", "obse", "config", "strings", "facegen", "grass", "trees", "seq", "ini", "calientetools",
+    ];
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        (is_dir && DATA_NAMES.contains(&name.as_str()))
+            || name.ends_with(".esp") || name.ends_with(".esm") || name.ends_with(".esl") || name.ends_with(".bsa")
+    })
 }
