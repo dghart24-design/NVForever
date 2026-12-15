@@ -197,7 +197,7 @@ public final class LauncherActivity extends Activity {
                                                 copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
                                             }
                                         } catch (Exception ignored) {}
-                                        pullRootPlugins(fomodBase, filtered);
+                                        pullRootPlugins(fomodBase, filtered, FomodChooser.referencedNames(fomodXml));
                                         for (FomodChooser.Plugin pl : chosen) {
                                             for (String entry : pl.files) {
                                                 String[] parts = entry.split("\\|", 2);
@@ -645,14 +645,16 @@ public final class LauncherActivity extends Activity {
         return true;
     }
 
-    /** Copies .esp/.esm/.esl files that sit at the FOMod base (not inside option folders). */
-    private void pullRootPlugins(File srcRoot, File destRoot) {
+    /** Copies root-level plugins the installer XML never mentions (the ones it would otherwise forget). */
+    private void pullRootPlugins(File srcRoot, File destRoot, java.util.Set<String> referenced) {
         File[] kids = srcRoot.listFiles();
         if (kids == null) return;
         for (File k : kids) {
             if (!k.isFile()) continue;
             String n = k.getName().toLowerCase();
-            if (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) {
+            // A plugin the installer names (e.g. "Mod - Lite.esp" vs "Mod - Full.esp") is the installer's to
+            // place, only when its option is picked; copying it here would switch every variant on.
+            if ((n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) && !referenced.contains(n)) {
                 try { copyRelative(srcRoot, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
             }
         }

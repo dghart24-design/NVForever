@@ -123,7 +123,11 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             }
             let list = plugin_list(home)?;
             let ttw = list.entries.iter().find(|p| p.name.eq_ignore_ascii_case(start::TTW_PLUGIN)).map(|p| p.active);
-            let entries: Vec<_> = list.entries.iter().map(|p| json!({"name": p.name, "active": p.active})).collect();
+            let problems = ready().map(|g| master_problems(home, &g, &list)).unwrap_or_default();
+            let entries: Vec<_> = list.entries.iter().map(|p| {
+                let (missing, off) = problems.get(&p.name.to_ascii_lowercase()).cloned().unwrap_or_default();
+                json!({"name": p.name, "active": p.active, "missingMasters": missing, "offMasters": off})
+            }).collect();
             Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home)}))
         }
         Request::Plugin { name, change } => {
@@ -391,6 +395,36 @@ fn newest_save_preview(home: &EngineHome) -> Option<Value> {
     }))
 }
 
+/// Per plugin (lower-case name), the masters it lists that are not installed (`.0`) and the ones that
+/// are installed but switched off (`.1`). Read from each plugin's own header, so installing the
+/// missing master and refreshing the list (a sort does) clears the entry. Official plugins are not checked.
+fn master_problems(
+    home: &EngineHome,
+    game: &fnv_install::GameInstall,
+    list: &plugins::PluginList,
+) -> std::collections::HashMap<String, (Vec<String>, Vec<String>)> {
+    let mods = home.mods();
+    let mut out = std::collections::HashMap::new();
+    for entry in &list.entries {
+        if is_official_plugin(&entry.name) {
+            continue;
+        }
+        let Some(path) = find_plugin(&mods, &entry.name).or_else(|| game.data_file(&entry.name)) else { continue };
+        let (mut missing, mut off) = (Vec::new(), Vec::new());
+        for master in plugins::master_names(&path) {
+            match list.entries.iter().find(|e| e.name.eq_ignore_ascii_case(&master)) {
+                None => missing.push(master),
+                Some(m) if !m.active && !is_official_plugin(&m.name) => off.push(master),
+                Some(_) => {}
+            }
+        }
+        if !missing.is_empty() || !off.is_empty() {
+            out.insert(entry.name.to_ascii_lowercase(), (missing, off));
+        }
+    }
+    out
+}
+
 fn plugin_list(home: &EngineHome) -> Result<plugins::PluginList, String> {
     match std::fs::read_to_string(home.plugins_file()) {
         Ok(text) => Ok(plugins::PluginList::parse(&text)),
@@ -582,12 +616,19 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
         "files": files.iter().take(5000).collect::<Vec<_>>(),
     });
     let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
-    // Gives the new mod's plugins their lines and turns them on.
+    // Gives the new mod's plugins their lines and turns them on (not those whose masters are missing).
+    let mut warnings: Vec<Value> = Vec::new();
     if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
         if let Ok(sync) = plugins::sync(home, &game) {
             if !sync.added.is_empty() {
                 let mut list = plugin_list(home).unwrap_or_default();
+                let problems = master_problems(home, &game, &list);
                 for name in &sync.added {
+                    let missing = problems.get(&name.to_ascii_lowercase()).map(|p| p.0.clone()).unwrap_or_default();
+                    if !missing.is_empty() {
+                        warnings.push(json!({"plugin": name, "missing": missing}));
+                        continue; // installed, but left off until its master is there
+                    }
                     if let Some(e) = list.entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(name)) {
                         if !is_official_plugin(&e.name) { e.active = true; }
                     }
@@ -596,7 +637,7 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
             }
         }
     }
-    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len()}))
+    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len(), "warnings": warnings}))
 }
 
 const MOD_MANIFEST: &str = ".nvf-mod.json";

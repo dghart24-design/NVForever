@@ -238,4 +238,23 @@ public class FomodChooser {
         }
         return out;
     }
+
+    /** Every file/folder name the installer's XML lists as a source (lower case, last path part). */
+    public static java.util.Set<String> referencedNames(File xml) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        try (FileInputStream stream = new FileInputStream(xml)) {
+            XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
+            p.setInput(stream, null);
+            for (int e = p.getEventType(); e != XmlPullParser.END_DOCUMENT; e = p.next()) {
+                if (e == XmlPullParser.START_TAG && ("file".equals(p.getName()) || "folder".equals(p.getName()))) {
+                    String src = p.getAttributeValue(null, "source");
+                    if (src != null) {
+                        String n = src.replace('\\', '/');
+                        out.add(n.substring(n.lastIndexOf('/') + 1).toLowerCase());
+                    }
+                }
+            }
+        } catch (Exception ignored) { /* unreadable XML: nothing is treated as referenced */ }
+        return out;
+    }
 }

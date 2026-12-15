@@ -205,6 +205,11 @@ final class MobileLauncher {
             try {
                 JSONObject result = object("install_extracted", "path", path, "name", name);
                 outcome = "Installed " + result.optString("installed", name) + " (" + result.optInt("files", 0) + " files). Its plugins are in the load order below.";
+                org.json.JSONArray warnings = result.optJSONArray("warnings");
+                for (int w = 0; warnings != null && w < warnings.length(); w++) {
+                    JSONObject wi = warnings.getJSONObject(w);
+                    outcome += "\n\u26A0 " + wi.optString("plugin") + " is off: missing master " + String.valueOf(wi.optJSONArray("missing")).replaceAll("[\\[\\]\"]", "") + ".";
+                }
             } catch (Exception e) {
                 outcome = "Mod install failed: " + (e.getMessage() == null ? "unknown error" : e.getMessage());
             }
@@ -1017,6 +1022,8 @@ LinearLayout box = card(r.getString("label"));
             CheckBox check = new CheckBox(activity); check.setText(name); check.setMinimumHeight(dp(48));
             check.setChecked(base || item.getBoolean("active")); check.setEnabled(haveGame && !base); add(plugins, check);
             check.setOnClickListener(v -> changePlugin(name, "toggle"));
+            String masterWarning = masterWarning(item);
+            if (masterWarning != null) add(plugins, label("\u26A0 " + masterWarning, 14, 0xFFFF5252));
             if (base) continue;
             LinearLayout move = row(); add(plugins, move);
             boolean up = i > 0 && !isOfficialPlugin(items.getJSONObject(i - 1).getString("name"));
@@ -1024,6 +1031,24 @@ LinearLayout box = card(r.getString("label"));
             addBar(move, tap("Move up", false, haveGame && up, () -> changePlugin(name, "up")), true);
             addBar(move, tap("Move down", false, haveGame && down, () -> changePlugin(name, "down")), true);
         }
+    }
+    /** Red-warning text for a plugin whose master files are missing or switched off; null when fine. */
+    private static String masterWarning(JSONObject item) {
+        StringBuilder sb = new StringBuilder();
+        JSONArray missing = item.optJSONArray("missingMasters");
+        if (missing != null && missing.length() > 0) {
+            sb.append("Missing master: ");
+            for (int i = 0; i < missing.length(); i++) sb.append(i > 0 ? ", " : "").append(missing.optString(i));
+            sb.append(". Install it, then sort the list again.");
+        }
+        JSONArray off = item.optJSONArray("offMasters");
+        if (off != null && off.length() > 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append("Master switched off: ");
+            for (int i = 0; i < off.length(); i++) sb.append(i > 0 ? ", " : "").append(off.optString(i));
+            sb.append(".");
+        }
+        return sb.length() == 0 ? null : sb.toString();
     }
     private static boolean isOfficialPlugin(String name) {
         for (String p : new String[]{"FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm"})
