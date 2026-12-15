@@ -854,6 +854,12 @@ final class MobileLauncher {
         add(gpu, label("Import an AdrenoTools/Turnip ZIP to try Mesa Turnip instead of the system driver. Restart the game after changing. Requires the libadrenotools hook (still experimental).", 14, weak));
         add(gpu, tap(AdrenoDriver.isInstalled(activity) ? "Replace driver ZIP" : "Import driver ZIP", true, editable(), activity::pickDriverZip));
         if (AdrenoDriver.isInstalled(activity)) {
+            boolean mapping = AdrenoDriver.gpuMapping(activity);
+            add(gpu, tap("GPU memory mapping hook: " + (mapping ? "On" : "Off") + " (experimental, next launch)", false, editable(), () -> {
+                AdrenoDriver.setGpuMapping(activity, !mapping);
+                message("GPU memory mapping hook " + (mapping ? "off" : "on") + ". Restart the game to apply; if the game fails to start, turn it off again.");
+                renderHere();
+            }));
             add(gpu, tap("Clear custom driver", false, editable(), () -> {
                 if (AdrenoDriver.clear(activity)) {
                     message("Custom driver cleared. Using system Vulkan driver on next launch.");
@@ -864,7 +870,10 @@ final class MobileLauncher {
 
         LinearLayout res = card("Render resolution");
         add(res, label("Share of the screen the world is drawn at, upscaled with FSR. Applies on next launch. The same choice is in the Display tab's Mobile performance rows.", 14, weak));
-        android.util.DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        // The panel's real size: getResources().getDisplayMetrics() leaves out the system bars (1025 on a 1080 panel),
+        // while the game draws on the whole panel.
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         int heightPx = Math.min(dm.heightPixels, dm.widthPixels);
         add(res, tap("Native (" + heightPx + "p)", true, editable(), () -> setResolution("Native (100%)")));
         for (int pct : new int[]{67, 59, 50}) {

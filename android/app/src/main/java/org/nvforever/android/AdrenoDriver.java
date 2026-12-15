@@ -33,6 +33,16 @@ public final class AdrenoDriver {
 
     /** The game process writes these; the launcher process reads them (static fields are per process). */
     private static File statusFile(Context c) { return new File(c.getFilesDir(), "custom_driver_status.txt"); }
+    private static File mappingFlag(Context c) { return new File(c.getFilesDir(), "custom_driver_gpu_mapping"); }
+
+    /** Experimental: also load libadrenotools' GPU memory mapping hook. Off by default; takes effect on the next launch. */
+    public static boolean gpuMapping(Context c) { return mappingFlag(c).exists(); }
+
+    public static void setGpuMapping(Context c, boolean on) {
+        try { if (on) mappingFlag(c).createNewFile(); else mappingFlag(c).delete(); }
+        catch (IOException ignored) { /* the option simply stays as it was */ }
+    }
+
     private static File attemptMarker(Context c) { return new File(c.getFilesDir(), "custom_driver_attempt"); }
 
     private static void writeStatus(Context c, String text) {
@@ -125,7 +135,7 @@ public final class AdrenoDriver {
                 context.getApplicationInfo().nativeLibraryDir,
                 so,
                 dir.getAbsolutePath() + File.separator,
-                true);
+                gpuMapping(context));
             if (ok) writeStatus(context, "loaded (" + so + "); the engine confirms use in the game log");
             else { attemptMarker(context).delete(); writeStatus(context, "failed to load (" + so + "); using the system driver"); }
         } catch (Throwable t) {
@@ -140,7 +150,7 @@ public final class AdrenoDriver {
 
     private static native boolean nativeOpenLibvulkan(
         String nativeLibDir, String tmpDir, String hookDir,
-        String driverName, String customDriverDir, boolean hookApp);
+        String driverName, String customDriverDir, boolean gpuMapping);
 
     public static boolean clear(Context context) {
         attemptMarker(context).delete();

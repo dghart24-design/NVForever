@@ -26,9 +26,16 @@ JNIEXPORT jboolean JNICALL
 Java_org_nvforever_android_AdrenoDriver_nativeOpenLibvulkan(
     JNIEnv *env, jclass clazz,
     jstring nativeLibDir, jstring tmpDir, jstring hookDir,
-    jstring driverName, jstring customDriverDir, jboolean hookApp)
+    jstring driverName, jstring customDriverDir, jboolean gpuMapping)
 {
-    (void)clazz; (void)hookApp; (void)hookDir;
+    (void)clazz; (void)hookDir;
+    int flags = ADRENOTOOLS_DRIVER_CUSTOM;
+#ifndef NVF_NO_GPU_MAPPING
+    /* Optional, user-controlled: also load libgsl_alloc_hook.so so the driver can import host memory. */
+    if (gpuMapping) flags |= ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL;
+#else
+    (void)gpuMapping;
+#endif
     unsetenv("NVF_VK_GIPA");
     const char *nativeLib = (*env)->GetStringUTFChars(env, nativeLibDir, NULL);
     const char *tmp = (*env)->GetStringUTFChars(env, tmpDir, NULL);
@@ -44,7 +51,7 @@ Java_org_nvforever_android_AdrenoDriver_nativeOpenLibvulkan(
         if (!open_fn) {
             LOGE("dlsym adrenotools_open_libvulkan failed: %s", dlerror());
         } else {
-            void *handle = open_fn(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM, tmp, nativeLib,
+            void *handle = open_fn(RTLD_NOW, flags, tmp, nativeLib,
                                    customDir, drvName, NULL, NULL);
             LOGI("adrenotools_open_libvulkan returned %p", handle);
             if (handle) {
