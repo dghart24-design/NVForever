@@ -1016,7 +1016,24 @@ LinearLayout box = card(r.getString("label"));
                     .setNegativeButton("Cancel", null).show()));
             }
         }
-        LinearLayout plugins = card("Plugin load order");
+        JSONArray overlaps = model.optJSONArray("overlaps");
+        if (overlaps != null && overlaps.length() > 0) {
+            LinearLayout ov = card("File overlaps (" + overlaps.length() + ")");
+            add(ov, label("These files are provided by more than one mod. The last mod in priority order wins.", 13, weak));
+            for (int i = 0; i < Math.min(overlaps.length(), 12); i++) {
+                JSONObject o = overlaps.getJSONObject(i);
+                String file = o.optString("file");
+                JSONArray ms = o.optJSONArray("mods");
+                String who = ms == null ? "" : ms.toString().replaceAll("[\[\]"]", "");
+                add(ov, label(file + " — " + who, 14, text));
+            }
+            if (overlaps.length() > 12) add(ov, label("… and " + (overlaps.length() - 12) + " more", 13, weak));
+        }
+                LinearLayout plugins = card("Plugin load order");
+        add(plugins, tap("Deploy mods to game Data", false, haveGame, () -> act(() -> {
+            send("deploy_mods");
+            message("Deployed. Plugin list refreshed.");
+        })));
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));

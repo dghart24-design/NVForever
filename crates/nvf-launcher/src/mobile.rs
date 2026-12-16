@@ -28,6 +28,7 @@ enum Request {
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
+    DeployMods,
     SetSetting { key: String, value: String },
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
@@ -128,7 +129,8 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 let (missing, off) = problems.get(&p.name.to_ascii_lowercase()).cloned().unwrap_or_default();
                 json!({"name": p.name, "active": p.active, "missingMasters": missing, "offMasters": off})
             }).collect();
-            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home)}))
+            let overlaps = file_overlaps(home);
+            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home), "overlaps": overlaps}))
         }
         Request::Plugin { name, change } => {
             let game = ready().ok_or(IMPORT_FIRST)?;
@@ -157,6 +159,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
+        Request::DeployMods => deploy_mods(home),
         Request::SetSetting { key, value } => set_setting(home, &key, &value),
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
@@ -554,6 +557,44 @@ fn install_staged(_home: &EngineHome, _choices: Option<&str>) -> Result<Value, S
 
 fn discard_staged() {}
 
+fn deploy_mods(home: &EngineHome) -> Result<Value, String> {
+    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
+        .ok_or(IMPORT_FIRST)?;
+    let layers = plugins::mod_content_layers(&home.mods());
+    let data = game.data.clone();
+    let mut copied = 0u32;
+    for layer in layers.iter().rev() { // highest priority last so it overwrites
+        if !layer.is_dir() { continue; }
+        copied += copy_layer_into(layer, &data)?;
+    }
+    let _ = plugins::sync(home, &game);
+    Ok(json!({"deployed": copied, "layers": layers.len()}))
+}
+
+fn copy_layer_into(src: &Path, dest: &Path) -> Result<u32, String> {
+    fn walk(src: &Path, base: &Path, dest: &Path, n: &mut u32) -> Result<(), String> {
+        for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, dest, n)?;
+            } else if path.is_file() {
+                let rel = path.strip_prefix(base).map_err(|e| e.to_string())?;
+                let to = dest.join(rel);
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::copy(&path, &to).map_err(|e| e.to_string())?;
+                *n += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut n = 0u32;
+    walk(src, src, dest, &mut n)?;
+    Ok(n)
+}
+
 fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
     let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
         .ok_or(IMPORT_FIRST)?;
@@ -680,6 +721,9 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
             }
         }
     }
+    if let Some(game) = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default()) {
+        let _ = plugins::sync(home, &game);
+    }
     Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len(), "warnings": warnings}))
 }
 
@@ -700,6 +744,34 @@ fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
 }
 
 /// Names of the mod folders under the mods directory, sorted.
+/// Files that appear in more than one installed mod. Key is the relative path, value is the mod names.
+fn file_overlaps(home: &EngineHome) -> Value {
+    use std::collections::HashMap;
+    let mut by_file: HashMap<String, Vec<String>> = HashMap::new();
+    let mods = home.mods();
+    if !mods.is_dir() { return json!([]); }
+    for entry in std::fs::read_dir(&mods).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !path.is_dir() { continue; }
+        let mod_name = entry.file_name().to_string_lossy().to_string();
+        if mod_name.starts_with('.') || plugins::not_a_mod_folder(&mod_name) { continue; }
+        let root = plugins::mod_content_root(&path);
+        let mut files = Vec::new();
+        list_files(&root, &root, &mut files);
+        for rel in files {
+            by_file.entry(rel).or_default().push(mod_name.clone());
+        }
+    }
+    let mut overlaps = Vec::new();
+    for (file, mods) in by_file {
+        if mods.len() > 1 {
+            overlaps.push(json!({"file": file, "mods": mods}));
+        }
+    }
+    overlaps.sort_by(|a, b| a["file"].as_str().unwrap_or("").cmp(b["file"].as_str().unwrap_or("")));
+    json!(overlaps)
+}
+
 fn installed_mods(home: &EngineHome) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(home.mods())
         .map(|d| d.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
@@ -719,6 +791,9 @@ fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
         return Err("That mod is not installed.".into());
     }
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    if let Some(game) = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default()) {
+        let _ = plugins::sync(home, &game);
+    }
     Ok(json!({"removed": name}))
 }
 
