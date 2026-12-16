@@ -196,6 +196,53 @@ final class MobileLauncher {
         return box;
     }
 
+    /** Called by LauncherActivity after a mod archive has been extracted to a local path. */
+    void installExtracted(String path, String name, Runnable done) {
+        busy = true;
+        message("Installing mod…");
+        new Thread(() -> {
+            String outcome;
+            try {
+                JSONObject result = object("install_extracted", "path", path, "name", name);
+                outcome = "Installed " + result.optString("installed", name) + " (" + result.optInt("files", 0) + " files). Its plugins are in the load order below.";
+                org.json.JSONArray warnings = result.optJSONArray("warnings");
+                for (int w = 0; warnings != null && w < warnings.length(); w++) {
+                    JSONObject wi = warnings.getJSONObject(w);
+                    outcome += "\n\u26A0 " + wi.optString("plugin") + " is off: missing master " + String.valueOf(wi.optJSONArray("missing")).replaceAll("[\\[\\]\"]", "") + ".";
+                }
+            } catch (Exception e) {
+                outcome = "Mod install failed: " + (e.getMessage() == null ? "unknown error" : e.getMessage());
+            }
+            final String text = outcome;
+            if (done != null) done.run();
+            activity.runOnUiThread(() -> {
+                busy = false;
+                try { state = object("state"); } catch (Exception ignored) { /* keep the old state */ }
+                message(text);
+                try { renderHere(); } catch (Throwable t) {
+                    message("Installed, but the list could not refresh: " + t.getMessage());
+                    android.util.Log.e("NVFLauncher", "render after install", t);
+                }
+            });
+        }, "nvf-mod-install").start();
+    }
+
+    void stageMod(String path) {
+        act(() -> {
+            JSONObject reply = object("stage_mod", "path", path);
+            String kind = reply.optString("kind", "simple");
+            if ("wizard".equals(kind)) {
+                message("FOMod installer detected: " + reply.optString("title", "mod") + ". Choice UI coming in the next build.");
+            } else {
+                message("Staged: " + reply.optString("name", "mod") + ". Tap Install to confirm.");
+            }
+            // Store for later install
+            this.stagedPath = path;
+            render();
+        });
+    }
+    private String stagedPath;
+
     private Object send(String action, Object... arguments) throws IOException, JSONException {
         JSONObject payload = new JSONObject(); payload.put("action", action);
         for (int i = 0; i < arguments.length; i += 2) payload.put((String) arguments[i], arguments[i + 1]);
@@ -226,12 +273,6 @@ final class MobileLauncher {
         else refresh(busy, false, null);
     }
     void validateImport(String path) throws IOException, JSONException { send("validate_import", "path", path); }
-    JSONObject importMod(String path, String name) throws IOException, JSONException {
-        if (name != null && !name.isEmpty()) {
-            return object("import_mod", "path", path, "name", name);
-        }
-        return object("import_mod", "path", path);
-    }
     String startArgs(boolean resume) throws IOException, JSONException {
         JSONArray args = (JSONArray) send("start", "resume", resume);
         saveSettings();
@@ -784,6 +825,7 @@ final class MobileLauncher {
     }
 
     private void settingsPage() throws IOException, JSONException {
+        try {
         JSONObject model = object("settings", "edits", edits);
         LinearLayout tabs = row();
         HorizontalScrollView tabBar = horizontal(tabs); add(content, tabBar);
@@ -805,6 +847,41 @@ final class MobileLauncher {
             var keys = edits.keys(); while (keys.hasNext()) { keys.next(); keys.remove(); }
             renderHere();
         }), true);
+        
+        // Experimental GPU driver (Turnip / Adreno Tools)
+        LinearLayout gpu = card("GPU Driver (Experimental)");
+        add(gpu, label(AdrenoDriver.status(activity), 15, text));
+        add(gpu, label("Import an AdrenoTools/Turnip ZIP to try Mesa Turnip instead of the system driver. Restart the game after changing. Requires the libadrenotools hook (still experimental).", 14, weak));
+        add(gpu, tap(AdrenoDriver.isInstalled(activity) ? "Replace driver ZIP" : "Import driver ZIP", true, editable(), activity::pickDriverZip));
+        if (AdrenoDriver.isInstalled(activity)) {
+            boolean mapping = AdrenoDriver.gpuMapping(activity);
+            add(gpu, tap("GPU memory mapping hook: " + (mapping ? "On" : "Off") + " (experimental, next launch)", false, editable(), () -> {
+                AdrenoDriver.setGpuMapping(activity, !mapping);
+                message("GPU memory mapping hook " + (mapping ? "off" : "on") + ". Restart the game to apply; if the game fails to start, turn it off again.");
+                renderHere();
+            }));
+            add(gpu, tap("Clear custom driver", false, editable(), () -> {
+                if (AdrenoDriver.clear(activity)) {
+                    message("Custom driver cleared. Using system Vulkan driver on next launch.");
+                    render();
+                } else message("Could not clear driver directory.");
+            }));
+        }
+
+        LinearLayout res = card("Render resolution");
+        add(res, label("Share of the screen the world is drawn at, upscaled with FSR. Applies on next launch. The same choice is in the Display tab's Mobile performance rows.", 14, weak));
+        // The panel's real size: getResources().getDisplayMetrics() leaves out the system bars (1025 on a 1080 panel),
+        // while the game draws on the whole panel.
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int heightPx = Math.min(dm.heightPixels, dm.widthPixels);
+        add(res, tap("Native (" + heightPx + "p)", true, editable(), () -> setResolution("Native (100%)")));
+        for (int pct : new int[]{67, 59, 50}) {
+            add(res, tap(pct + "% (about " + Math.round(heightPx * pct / 100f) + "p)", false, editable(), () -> setResolution(pct + "% (FSR)")));
+        }
+        // card() already added res to content
+
+        try {
         JSONArray rows = model.getJSONArray("rows");
         String heading = null; boolean any = false;
         for (int i = 0; i < rows.length(); i++) {
@@ -814,7 +891,8 @@ final class MobileLauncher {
             String group = r.isNull("heading") ? "" : r.getString("heading");
             if (!group.equals(heading) && !group.isEmpty()) add(content, label(group, 17, gold));
             heading = group;
-            LinearLayout box = card(r.getString("label"));
+            
+LinearLayout box = card(r.getString("label"));
             String note = r.getString("note"); if (!note.isEmpty()) add(box, label(note, 14, weak));
             String value = r.getString("value"), key = r.getString("key");
             boolean canEdit = editable() && r.isNull("reason") && !r.getBoolean("readOnly");
@@ -850,6 +928,14 @@ final class MobileLauncher {
             }
         }
         if (!any && "Mobile".equals(tab)) add(content, label("The first normal Play or Continue publishes this build’s Mobile settings. Touch practice and layout editing open only in the game.", 16, weak));
+
+        } catch (Exception e) {
+            add(content, label("Settings failed to load: " + e.getMessage(), 15, text));
+        }
+        } catch (Exception e) {
+            add(content, label("Settings rows failed: " + e.getMessage(), 15, text));
+        }
+
     }
 
     private void slider(String title, String key, double value, JSONObject control) {
@@ -891,6 +977,9 @@ final class MobileLauncher {
 
     private void modsPage() throws IOException, JSONException {
         if (!editable()) { add(content, label("Close the game or finish importing before changing mods.", 16, weak)); return; }
+        LinearLayout install = card("Install mod");
+        add(install, label("Pick a .zip, .7z or .rar (RAR4) archive. FOMod installers offer their choices. Mods are kept in a mods folder of their own; your game folder is never changed.", 14, weak));
+        add(install, tap("Install from archive or folder", true, true, activity::pickMod));
         JSONObject model = object("mods");
         JSONObject fields = model.getJSONObject("fields");
         LinearLayout start = card("New game start");
@@ -910,61 +999,82 @@ final class MobileLauncher {
             JSONObject next = new JSONObject(); next.put("quest", quest.getText().toString()); next.put("film", film.getText().toString());
             next.put("no_film", noFilm.isChecked()); send("save_start", "fields", next); message("New game start saved.");
         })));
-        LinearLayout modFolders = card("Mod folders");
-        add(modFolders, label("Loaded top to bottom; later folders overwrite earlier ones. Turn folders on or off, or import a mod folder or .zip/.tar.gz archive.", 14, weak));
-        LinearLayout importRow = row(); add(modFolders, importRow);
-        addBar(importRow, tap("Import archive", true, editable(), activity::pickModArchive), true);
-        addBar(importRow, tap("Import folder", false, editable(), activity::pickModFolder), true);
-        JSONArray folders = model.optJSONArray("modFolders");
-        if (folders == null || folders.length() == 0) {
-            add(modFolders, label("No mod folders imported yet.", 15, weak));
-        } else {
-            for (int i = 0; i < folders.length(); i++) {
-                JSONObject folder = folders.getJSONObject(i);
-                String name = folder.getString("name");
-                boolean enabled = folder.getBoolean("enabled");
-                int pluginCount = folder.optInt("pluginCount", 0);
-                String kind = folder.optString("kind", "");
-                CheckBox check = new CheckBox(activity);
-                check.setText(name);
-                check.setMinimumHeight(dp(48));
-                check.setChecked(enabled);
-                check.setOnClickListener(v -> changeModFolder(name, "toggle"));
-                add(modFolders, check);
-                if (pluginCount > 0 || !kind.isEmpty()) {
-                    String detail = pluginCount > 0
-                        ? pluginCount + (pluginCount == 1 ? " plugin" : " plugins")
-                        : kind;
-                    add(modFolders, label(detail, 13, weak));
-                }
-                LinearLayout move = row(); add(modFolders, move);
-                addBar(move, tap("Move up", false, i > 0, () -> changeModFolder(name, "up")), true);
-                addBar(move, tap("Move down", false, i + 1 < folders.length(), () -> changeModFolder(name, "down")), true);
+        JSONArray installed = model.optJSONArray("installed");
+        if (installed != null && installed.length() > 0) {
+            LinearLayout have = card("Installed mods");
+            for (int i = 0; i < installed.length(); i++) {
+                String modName = installed.getString(i);
+                add(have, label(modName, 15, text));
+                add(have, tap("Remove " + modName, false, true, () -> new android.app.AlertDialog.Builder(activity)
+                    .setTitle("Remove mod")
+                    .setMessage("Delete " + modName + " from the mods folder?")
+                    .setPositiveButton("Remove", (d, w) -> act(() -> {
+                        send("uninstall_mod", "name", modName);
+                        message(modName + " removed.");
+                        renderHere();
+                    }))
+                    .setNegativeButton("Cancel", null).show()));
             }
         }
         LinearLayout plugins = card("Plugin load order");
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));
+        add(plugins, tap("Sort with community rules", false, haveGame, () -> act(() -> {
+            send("sort_plugins");
+            message("Load order sorted with community rules.");
+            renderHere();
+        })));
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.getJSONObject(i); String name = item.getString("name");
-            boolean base = "FalloutNV.esm".equalsIgnoreCase(name);
+            boolean base = isOfficialPlugin(name);
             CheckBox check = new CheckBox(activity); check.setText(name); check.setMinimumHeight(dp(48));
             check.setChecked(base || item.getBoolean("active")); check.setEnabled(haveGame && !base); add(plugins, check);
             check.setOnClickListener(v -> changePlugin(name, "toggle"));
+            String masterWarning = masterWarning(item);
+            if (masterWarning != null) add(plugins, label("\u26A0 " + masterWarning, 14, 0xFFFF5252));
             if (base) continue;
             LinearLayout move = row(); add(plugins, move);
-            boolean up = i > 0 && !"FalloutNV.esm".equalsIgnoreCase(items.getJSONObject(i - 1).getString("name"));
-            boolean down = i + 1 < items.length() && !"FalloutNV.esm".equalsIgnoreCase(items.getJSONObject(i + 1).getString("name"));
+            boolean up = i > 0 && !isOfficialPlugin(items.getJSONObject(i - 1).getString("name"));
+            boolean down = i + 1 < items.length() && !isOfficialPlugin(items.getJSONObject(i + 1).getString("name"));
             addBar(move, tap("Move up", false, haveGame && up, () -> changePlugin(name, "up")), true);
             addBar(move, tap("Move down", false, haveGame && down, () -> changePlugin(name, "down")), true);
         }
     }
-    private void changeModFolder(String name, String change) { act(() -> { send("mod_folder", "name", name, "change", change); renderHere(); }); }
+    /** Red-warning text for a plugin whose master files are missing or switched off; null when fine. */
+    private static String masterWarning(JSONObject item) {
+        StringBuilder sb = new StringBuilder();
+        JSONArray missing = item.optJSONArray("missingMasters");
+        if (missing != null && missing.length() > 0) {
+            sb.append("Missing master: ");
+            for (int i = 0; i < missing.length(); i++) sb.append(i > 0 ? ", " : "").append(missing.optString(i));
+            sb.append(". Install it, then sort the list again.");
+        }
+        JSONArray off = item.optJSONArray("offMasters");
+        if (off != null && off.length() > 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append("Master switched off: ");
+            for (int i = 0; i < off.length(); i++) sb.append(i > 0 ? ", " : "").append(off.optString(i));
+            sb.append(".");
+        }
+        return sb.length() == 0 ? null : sb.toString();
+    }
+    private static boolean isOfficialPlugin(String name) {
+        for (String p : new String[]{"FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm"})
+            if (p.equalsIgnoreCase(name)) return true;
+        return false;
+    }
     private void changePlugin(String name, String change) { act(() -> { send("plugin", "name", name, "change", change); renderHere(); }); }
     private interface Action { void run() throws IOException, JSONException; }
     private void act(Action action) {
         try { action.run(); }
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
+    }
+void setResolution(String engineValue) {
+        act(() -> {
+            object("set_setting", "key", "mobile-resolution", "value", engineValue);
+            message("Resolution set to " + engineValue + ". Restart the game to apply.");
+            render();
+        });
     }
 }

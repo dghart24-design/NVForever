@@ -2,15 +2,6 @@ name: android-test-apk
 
 on:
   workflow_dispatch:
-    inputs:
-      profile:
-        description: Cargo profile for the native Android library
-        required: false
-        default: android-dev
-        type: choice
-        options:
-          - android-dev
-          - release
   pull_request:
     paths:
       - 'android/**'
@@ -38,13 +29,44 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: engine -> target-android
-          shared-key: ${{ inputs.profile == 'release' && 'android-arm64-release' || 'android-arm64-dev' }}
+          shared-key: android-arm64-dev
       - name: Java 17 and pinned Android SDK/NDK
         shell: bash
         run: |
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.1' 'ndk;28.2.13676358'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+      - name: Build experimental libadrenotools for Turnip support
+        shell: bash
+        run: |
+          git clone --recursive --depth 1 https://github.com/bylaws/libadrenotools.git "$RUNNER_TEMP/libadrenotools"
+          cd "$RUNNER_TEMP/libadrenotools"
+          cmake -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+                -DANDROID_ABI=arm64-v8a \
+                -DANDROID_PLATFORM=android-29 \
+                -DBUILD_SHARED_LIBS=ON \
+                -DCMAKE_BUILD_TYPE=Release \
+                -S . -B build
+          cmake --build build --parallel
+          mkdir -p "$GITHUB_WORKSPACE/native-libs/arm64-v8a"
+          cp build/libadrenotools.so "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" || true
+          find build -name "*.so" -exec cp {} "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" \; || true
+          for lib in libadrenotools.so libhook_impl.so libmain_hook.so; do
+            [ -f "$GITHUB_WORKSPACE/native-libs/arm64-v8a/$lib" ] || echo "::warning::$lib was not built, so custom Turnip drivers cannot load in this APK"
+          done
+          # The GPU-mapping flag is optional: if this libadrenotools header has no such name, build without it.
+          HDR="$(find "$RUNNER_TEMP/libadrenotools" -path '*adrenotools/driver.h' | head -1)"
+          EXTRA_DEFS=""
+          grep -q ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL "$HDR" || { EXTRA_DEFS="-DNVF_NO_GPU_MAPPING"; echo "::warning::driver.h has no ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL; the GPU memory mapping option is disabled in this APK"; }
+          # Compile the JNI wrapper that exports nativeOpenLibvulkan
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
+            --target=aarch64-linux-android29 \
+            -I"$(dirname "$(dirname "$(find "$RUNNER_TEMP/libadrenotools" -path '*adrenotools/driver.h' | head -1)")")" \
+            $EXTRA_DEFS \
+            -shared -fPIC -llog -ldl \
+            -o "$GITHUB_WORKSPACE/native-libs/arm64-v8a/libadreno_jni.so" \
+            "$GITHUB_WORKSPACE/android/app/src/main/jni/adreno_jni.c"
+          ls -la "$GITHUB_WORKSPACE/native-libs/arm64-v8a/" || true
       - name: Verified Gradle 8.11.1
         shell: bash
         run: |
@@ -82,16 +104,9 @@ jobs:
       - name: Skinning WESL, SPIR-V and matrix layout controls
         shell: bash
         run: cargo test --manifest-path tools/android/skinning-check/Cargo.toml --target-dir target-android-cpu --locked --jobs 6
-      - name: Build the signed ARM64 test APK
+      - name: Build the signed development APK
         shell: bash
-        env:
-          NVF_ANDROID_PROFILE: ${{ inputs.profile || 'android-dev' }}
-        run: |
-          args=(--jobs 2)
-          if [[ "$NVF_ANDROID_PROFILE" == "release" ]]; then
-            args+=(--release)
-          fi
-          python3 tools/android/build.py "${args[@]}"
+        run: python3 tools/android/build.py --jobs 2
       - name: Build the unsigned release package and verify Android privacy policy
         shell: bash
         run: |
@@ -124,7 +139,7 @@ jobs:
             grep -E ' T Java_org_nvforever_android_MobileLauncher_request$'
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.profile == 'release' && 'NVForever-Android-arm64-release' || 'NVForever-Android-arm64-test' }}
+          name: NVForever-Android-arm64-test
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android-apk-verification.json

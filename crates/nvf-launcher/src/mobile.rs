@@ -1,11 +1,11 @@
 //! Android launcher requests. SAF and HTTPS use Android APIs; the launcher owns decisions and files.
 
 use crate::{catalog, display, launch, news, start, theme};
-use fnv_install::{ini_get, ini_set, plugins, EngineHome, GameInstall};
+use fnv_install::{ini_get, ini_pairs, ini_set, plugins, EngineHome, GameInstall};
 use nvf_settings_layout::menu;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use nvf_settings_layout::MOBILE_TAB;
@@ -21,9 +21,14 @@ enum Request {
     Settings { edits: BTreeMap<String, String> },
     SaveSettings { edits: BTreeMap<String, String> },
     Mods,
-    ModFolder { name: String, change: PluginChange },
-    ImportMod { path: PathBuf, name: Option<String>, #[serde(default)] replace: bool },
     Plugin { name: String, change: PluginChange },
+    StageMod { path: PathBuf },
+    InstallExtracted { path: PathBuf, name: String },
+    UninstallMod { name: String },
+    InstallStaged { choices: Option<String> },
+    DiscardStaged,
+    SortPlugins,
+    SetSetting { key: String, value: String },
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
     FetchNews,
@@ -93,17 +98,8 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             } else {
                 launch::Start::MainMenu
             };
-            let layers = mods::enabled_mod_layers(home, &ini);
             // This selects the platform defaults without recording them as explicit row overrides.
             let mut args = start.args();
-            if layers.is_empty() {
-                args.push("--no-mod-layers".into());
-            } else {
-                for layer in layers {
-                    args.push("--mod-layer".into());
-                    args.push(layer.display().to_string());
-                }
-            }
             args.push("--android-player-start".into());
             Ok(json!(args))
         }
@@ -122,89 +118,17 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             Ok(Value::Null)
         }
         Request::Mods => {
-            let game = ready();
-            if let Some(game) = game.as_ref() {
-                plugins::sync(home, game).map_err(|e| e.to_string())?;
+            if let Some(game) = ready() {
+                plugins::sync(home, &game).map_err(|e| e.to_string())?;
             }
-            let mod_rows = mods::load_mod_rows(home, &ini);
-            mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &mod_rows)?;
             let list = plugin_list(home)?;
             let ttw = list.entries.iter().find(|p| p.name.eq_ignore_ascii_case(start::TTW_PLUGIN)).map(|p| p.active);
-            let entries: Vec<_> = list.entries.iter().map(|p| json!({"name": p.name, "active": p.active})).collect();
-            let mods_dir = home.mods();
-            let mod_folders: Vec<_> = mod_rows
-                .iter()
-                .filter(|r| !r.separator)
-                .map(|r| {
-                    let folder = mods_dir.join(&r.name);
-                    let count = plugins::plugins_in_tree(&folder).len();
-                    let kind = crate::mod_archive::folder_kind(&mods::folder_file_keys(&folder));
-                    json!({
-                        "name": r.name,
-                        "enabled": r.on,
-                        "pluginCount": count,
-                        "kind": kind,
-                    })
-                })
-                .collect();
-            Ok(json!({
-                "fields": start::Fields::read(&ini),
-                "ttw": ttw,
-                "ttwDefaults": start::Fields::ttw(),
-                "entries": entries,
-                "modFolders": mod_folders,
-            }))
-        }
-        Request::ModFolder { name, change } => {
-            let game = ready();
-            let mut rows = mods::load_mod_rows(home, &ini);
-            let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(&name)) else {
-                return Err("The mod folder list has changed.".into());
-            };
-            let folder_name = rows[i].name.clone();
-            let mut toggled_to: Option<bool> = None;
-            match change {
-                PluginChange::Toggle => {
-                    rows[i].on = !rows[i].on;
-                    toggled_to = Some(rows[i].on);
-                }
-                PluginChange::Up => {
-                    if let Some(prev) = (0..i).rev().find(|&j| !rows[j].separator) {
-                        rows.swap(prev, i);
-                    } else {
-                        return Ok(Value::Null);
-                    }
-                }
-                PluginChange::Down => {
-                    if let Some(next) = ((i + 1)..rows.len()).find(|&j| !rows[j].separator) {
-                        rows.swap(i, next);
-                    } else {
-                        return Ok(Value::Null);
-                    }
-                }
-            }
-            mods::write_mod_order(home, game.as_ref(), &rows)?;
-            match toggled_to {
-                Some(false) => {
-                    mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &rows)?;
-                }
-                Some(true) => {
-                    if let Some(g) = game.as_ref() {
-                        plugins::sync(home, g).map_err(|e| e.to_string())?;
-                    }
-                    mods::activate_folder_plugins(home, game.as_ref(), &folder_name)?;
-                }
-                None => {}
-            }
-            Ok(Value::Null)
-        }
-        Request::ImportMod { path, name, replace } => {
-            let game = ready();
-            let (imported_name, imported_plugins) = mods::import_mod(home, game.as_ref(), &ini, &path, name.as_deref(), replace)?;
-            Ok(json!({
-                "name": imported_name,
-                "plugins": imported_plugins,
-            }))
+            let problems = ready().map(|g| master_problems(home, &g, &list)).unwrap_or_default();
+            let entries: Vec<_> = list.entries.iter().map(|p| {
+                let (missing, off) = problems.get(&p.name.to_ascii_lowercase()).cloned().unwrap_or_default();
+                json!({"name": p.name, "active": p.active, "missingMasters": missing, "offMasters": off})
+            }).collect();
+            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home)}))
         }
         Request::Plugin { name, change } => {
             let game = ready().ok_or(IMPORT_FIRST)?;
@@ -213,14 +137,11 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             if name.eq_ignore_ascii_case("FalloutNV.esm") {
                 return Err("FalloutNV.esm always loads first.".into());
             }
+            if is_official_plugin(&name) {
+                return Err("The official game plugins cannot be changed here.".into());
+            }
             match change {
-                PluginChange::Toggle => {
-                    let rows = mods::load_mod_rows(home, &ini);
-                    if !list.entries[i].active && mods::plugin_only_in_disabled_folder(home, Some(&game), &rows, &name) {
-                        return Err(format!("Enable the mod folder holding {name} before turning this plugin on."));
-                    }
-                    list.entries[i].active = !list.entries[i].active;
-                }
+                PluginChange::Toggle => list.entries[i].active = !list.entries[i].active,
                 PluginChange::Up if i > 0 && !list.entries[i - 1].name.eq_ignore_ascii_case("FalloutNV.esm") => list.entries.swap(i - 1, i),
                 PluginChange::Down if i + 1 < list.entries.len() && !list.entries[i + 1].name.eq_ignore_ascii_case("FalloutNV.esm") => list.entries.swap(i, i + 1),
                 _ => return Ok(Value::Null),
@@ -230,6 +151,13 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
+        Request::StageMod { path } => stage_mod(home, &path),
+        Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
+        Request::UninstallMod { name } => uninstall_mod(home, &name),
+        Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
+        Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
+        Request::SortPlugins => sort_plugins_action(home),
+        Request::SetSetting { key, value } => set_setting(home, &key, &value),
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
                 return Err("Use a single line per start setting.".into());
@@ -467,6 +395,36 @@ fn newest_save_preview(home: &EngineHome) -> Option<Value> {
     }))
 }
 
+/// Per plugin (lower-case name), the masters it lists that are not installed (`.0`) and the ones that
+/// are installed but switched off (`.1`). Read from each plugin's own header, so installing the
+/// missing master and refreshing the list (a sort does) clears the entry. Official plugins are not checked.
+fn master_problems(
+    home: &EngineHome,
+    game: &fnv_install::GameInstall,
+    list: &plugins::PluginList,
+) -> std::collections::HashMap<String, (Vec<String>, Vec<String>)> {
+    let mods = home.mods();
+    let mut out = std::collections::HashMap::new();
+    for entry in &list.entries {
+        if is_official_plugin(&entry.name) {
+            continue;
+        }
+        let Some(path) = find_plugin(&mods, &entry.name).or_else(|| game.data_file(&entry.name)) else { continue };
+        let (mut missing, mut off) = (Vec::new(), Vec::new());
+        for master in plugins::master_names(&path) {
+            match list.entries.iter().find(|e| e.name.eq_ignore_ascii_case(&master)) {
+                None => missing.push(master),
+                Some(m) if !m.active && !is_official_plugin(&m.name) => off.push(master),
+                Some(_) => {}
+            }
+        }
+        if !missing.is_empty() || !off.is_empty() {
+            out.insert(entry.name.to_ascii_lowercase(), (missing, off));
+        }
+    }
+    out
+}
+
 fn plugin_list(home: &EngineHome) -> Result<plugins::PluginList, String> {
     match std::fs::read_to_string(home.plugins_file()) {
         Ok(text) => Ok(plugins::PluginList::parse(&text)),
@@ -482,16 +440,14 @@ fn safe_value(value: &str) -> bool {
 fn allowed_row(key: &str) -> bool {
     // Android has no player-report controls. Desktop controls and in-game
     // actions do not represent editable Android INI settings. Split screen
-    // (`split-layout`) shares a desktop screen between two windows: desktop only. The GPU
-    // row (#6636) chooses among a desktop's graphics cards.
-    !matches!(key, "monitor" | "gpu" | "resolution" | "borderless" | "split-layout" | "dlss-model" | "frame-generation-frames"
+    // (`split-layout`) shares a desktop screen between two windows: desktop only.
+    !matches!(key, "monitor" | "resolution" | "borderless" | "split-layout" | "dlss-model" | "frame-generation-frames"
         | "send-reports" | "reports-delete" | "touch-layout-editor-v1" | "touch-practice-v1"
         | "touch-tray-editor-v1" | "mobile-thermal-status")
 }
 
 fn desktop_choice(key: &str, value: &str) -> bool {
-    // DLSS (Windows) and MetalFX (macOS) are desktop upscalers.
-    matches!(key, "upscaler" | "frame-generation") && ["dlss", "metalfx"].iter().any(|d| value.to_ascii_lowercase().contains(d))
+    matches!(key, "upscaler" | "frame-generation") && value.to_ascii_lowercase().contains("dlss")
 }
 
 fn display_choices(key: &str, home: &Path) -> Option<Vec<display::Choice>> {
@@ -504,7 +460,7 @@ fn display_choices(key: &str, home: &Path) -> Option<Vec<display::Choice>> {
 fn settings(path: &Path, ini: &str, edits: &BTreeMap<String, String>) -> Value {
     let catalog = catalog::Catalog::load_mobile(Some(path), &TABS);
     let home = path.parent().unwrap_or(path);
-    let stored = catalog::stored_rows(ini);
+    let stored: BTreeMap<_, _> = ini_pairs(ini, "Settings").into_iter().collect();
     let current = |key: &str| edits.get(key).or_else(|| stored.get(key)).map(String::as_str);
     let holds = |rule: &menu::Rule| {
         let parent = catalog.rows.iter().find(|row| row.key == rule.parent);
@@ -582,6 +538,225 @@ fn control(row: &catalog::Row, value: &str, home: &Path) -> Value {
     }
 }
 
-mod mods;
 #[cfg(test)]
 mod tests;
+
+
+// FOMod staging is currently desktop-only (eframe/zip/tar). Mobile returns a clear message.
+fn stage_mod(_home: &EngineHome, _path: &Path) -> Result<Value, String> {
+    Err("Mod archive staging is not yet available in the mobile build. Full FOMod support requires a mobile-friendly extractor.".into())
+}
+
+fn install_staged(_home: &EngineHome, _choices: Option<&str>) -> Result<Value, String> {
+    Err("No mod is staged.".into())
+}
+
+fn discard_staged() {}
+
+fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
+    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
+        .ok_or(IMPORT_FIRST)?;
+    let mut list = plugin_list(home)?;
+    let resolve = |name: &str| -> Option<PathBuf> {
+        let mods = home.mods();
+        if let Some(p) = find_plugin(&mods, name) { return Some(p); }
+        game.data_file(name)
+    };
+    plugins::sort_with_masterlist(&mut list.entries, resolve);
+    let path = home.plugins_file();
+    fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
+    fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
+    Ok(json!({"sorted": list.entries.len()}))
+}
+
+fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() { stack.push(p); continue; }
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value, String> {
+    if !src.is_dir() {
+        return Err("Extracted path is not a directory.".into());
+    }
+    let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
+    let clean = if clean.is_empty() { "Imported Mod".to_string() } else { clean };
+    let dest = home.mods().join(&clean);
+    let mut dest = dest;
+    let mut n = 2;
+    while dest.exists() {
+        dest = home.mods().join(format!("{clean} ({n})"));
+        n += 1;
+        if n > 20 { return Err(format!("A mod named '{clean}' already exists and could not find a free name.")); }
+    }
+    std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
+    let root = find_data_root(src);
+    // Mods live only under NVForever's own mods folder; the plugin list and the engine's mod
+    // layers read them from there. Nothing is written into the game's Data folder.
+    copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    list_files(&dest, &dest, &mut files);
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(&dest);
+        return Err("The archive had no files to install.".into());
+    }
+    let manifest = json!({
+        "name": clean,
+        "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        "fileCount": files.len(),
+        "files": files.iter().take(5000).collect::<Vec<_>>(),
+    });
+    let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
+    // Gives the new mod's plugins their lines and turns them on (not those whose masters are missing).
+    let mut warnings: Vec<Value> = Vec::new();
+    if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
+        if let Ok(sync) = plugins::sync(home, &game) {
+            if !sync.added.is_empty() {
+                let mut list = plugin_list(home).unwrap_or_default();
+                let problems = master_problems(home, &game, &list);
+                for name in &sync.added {
+                    let missing = problems.get(&name.to_ascii_lowercase()).map(|p| p.0.clone()).unwrap_or_default();
+                    if !missing.is_empty() {
+                        warnings.push(json!({"plugin": name, "missing": missing}));
+                        continue; // installed, but left off until its master is there
+                    }
+                    if let Some(e) = list.entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(name)) {
+                        if !is_official_plugin(&e.name) { e.active = true; }
+                    }
+                }
+                let _ = std::fs::write(home.plugins_file(), list.to_text());
+            }
+        }
+    }
+    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len(), "warnings": warnings}))
+}
+
+const MOD_MANIFEST: &str = ".nvf-mod.json";
+
+fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let p = e.path();
+        if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            list_files(root, &p, out);
+        } else if p.file_name().is_some_and(|n| n != MOD_MANIFEST) {
+            if let Ok(rel) = p.strip_prefix(root) {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+/// Names of the mod folders under the mods directory, sorted.
+fn installed_mods(home: &EngineHome) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(home.mods())
+        .map(|d| d.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .filter_map(|e| e.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    names.sort_by_key(|n| n.to_lowercase());
+    names
+}
+
+fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err("That is not a mod folder name.".into());
+    }
+    let dir = home.mods().join(name);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|_| "That mod is not installed.".to_string())?;
+    if !meta.is_dir() {
+        return Err("That mod is not installed.".into());
+    }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(json!({"removed": name}))
+}
+
+/// The base game and its DLC plugins: always loaded, never moved or toggled from the launcher.
+fn is_official_plugin(name: &str) -> bool {
+    ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm"]
+        .iter().any(|p| p.eq_ignore_ascii_case(name))
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dest)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolution values the engine accepts for `mobile-resolution` (engine/nvforever/src/mobile_performance.rs).
+const RESOLUTION_VALUES: [&str; 4] = ["Native (100%)", "67% (FSR)", "59% (FSR)", "50% (FSR)"];
+
+fn set_setting(home: &EngineHome, key: &str, value: &str) -> Result<Value, String> {
+    if key != "mobile-resolution" || !RESOLUTION_VALUES.contains(&value) {
+        return Err("That setting cannot be written from here.".into());
+    }
+    launch::write_ini(home, false, |text| apply_settings(&text, &[(key, value)]))?;
+    Ok(json!({"ok": true, "key": key, "value": value}))
+}
+
+/// `text` with each `key=value` set in `[Settings]` in one pass: section and key names match
+/// ignoring case, every other line, section and value is kept, and a file that used Windows
+/// line ends keeps them (`ini_set` alone writes `\n`).
+fn apply_settings(text: &str, edits: &[(&str, &str)]) -> String {
+    let crlf = text.contains("\r\n");
+    let mut out = text.to_string();
+    for (key, value) in edits {
+        out = ini_set(&out, "Settings", key, value);
+    }
+    if crlf {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    out
+}
+
+fn find_data_root(src: &Path) -> PathBuf {
+    // Prefer a Data folder
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for e in entries.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && e.file_name().eq_ignore_ascii_case("Data") {
+                return e.path();
+            }
+        }
+    }
+    // Or a folder that already contains textures/meshes/plugins
+    if has_game_content(src) { return src.to_path_buf(); }
+    // Look one level down
+    if let Ok(entries) = std::fs::read_dir(src) {
+        for e in entries.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && has_game_content(&e.path()) {
+                return e.path();
+            }
+        }
+    }
+    src.to_path_buf()
+}
+fn has_game_content(dir: &Path) -> bool {
+    const DATA_NAMES: [&str; 21] = [
+        "meshes", "textures", "sound", "music", "video", "shaders", "scripts", "menus", "interface", "lodsettings",
+        "nvse", "fose", "obse", "config", "strings", "facegen", "grass", "trees", "seq", "ini", "calientetools",
+    ];
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        (is_dir && DATA_NAMES.contains(&name.as_str()))
+            || name.ends_with(".esp") || name.ends_with(".esm") || name.ends_with(".esl") || name.ends_with(".bsa")
+    })
+}

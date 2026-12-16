@@ -5,7 +5,7 @@ plugins { id 'com.android.application' }
 // (major*10_000_000 + minor*100_000 + patch*1_000 + androidRevision).
 def resolvedVersionName = providers.environmentVariable('NVF_ANDROID_VERSION_NAME')
     .orElse(providers.gradleProperty('nvfAndroidVersionName'))
-    .getOrElse('0.7.0-android-r10')
+    .getOrElse('0.10.0')
 def explicitVersionCode = providers.environmentVariable('NVF_ANDROID_VERSION_CODE')
     .orElse(providers.gradleProperty('nvfAndroidVersionCode'))
     .orNull
@@ -77,4 +77,11 @@ tasks.configureEach {
     if ((name.startsWith('merge') && name.endsWith('Assets'))
             || name.startsWith('lint')
             || (name.startsWith('generate') && name.contains('Lint'))) dependsOn(stageLegalAssets)
+}
+
+dependencies {
+    // Pure-Java archive support for mobile mod installs
+    implementation 'org.apache.commons:commons-compress:1.27.1'
+    implementation 'org.tukaani:xz:1.10'
+    implementation 'com.github.junrar:junrar:7.5.5'
 }

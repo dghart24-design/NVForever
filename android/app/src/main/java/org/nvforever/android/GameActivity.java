@@ -44,6 +44,8 @@ public final class GameActivity extends NativeActivity {
         if (loading.blocking()) loadingHandler.postDelayed(this, 250);
     }};
     @Override public void onCreate(Bundle state) {
+        // Experimental: attempt to activate a custom Turnip/Adreno driver before native startup.
+        AdrenoDriver.tryLoadCustomDriver(this);
         String id = getIntent().getStringExtra(RestartActivity.REQUEST);
         if (id == null || !id.matches("[0-9a-f]{32}")) id = java.util.UUID.randomUUID().toString().replace("-", "");
         loading = new LoadingState(id, SystemClock.uptimeMillis());
@@ -102,6 +104,7 @@ public final class GameActivity extends NativeActivity {
         super.surfaceDestroyed(holder); refreshCover();
     }
     @Override protected void onDestroy() {
+        AdrenoDriver.markHealthy(this); // a clean exit: the custom driver did not take the game down
         if (gyro != null) gyro.close();
         if (performance != null) performance.close();
         destroyed = true; loadingHandler.removeCallbacks(watchdog);
@@ -229,12 +232,13 @@ public final class GameActivity extends NativeActivity {
     public String touchSafeBottom() { return Float.toString(touchBottomDp); }
     public String touchSafeInsets() { return touchInsetsSnapshot; }
     public String startupArgs() { String args = getIntent().getStringExtra("args"); return args == null ? "[]" : args; }
-    static String validateRestartArgs(String args) {
-        return HandoffCoordinator.validateRestartArgs(args);
-    }
     public String restartEngine(String args) {
-        String invalid = validateRestartArgs(args);
-        if (invalid != null) return invalid;
+        try {
+            if (args == null || args.length() > 262144) return "Loading arguments exceed bounds";
+            org.json.JSONArray parsed = new org.json.JSONArray(args);
+            if (parsed.length() > 128) return "Too many loading arguments";
+            for (int i = 0; i < parsed.length(); i++) if (!(parsed.get(i) instanceof String)) return "Invalid loading argument";
+        } catch (org.json.JSONException invalid) { return "Invalid loading arguments"; }
         if (!restartQueued.compareAndSet(false, true)) return "";
         runOnUiThread(() -> {
             if (loadingCover == null || !loadingCover.show()) { coverUnavailable(); return; }
