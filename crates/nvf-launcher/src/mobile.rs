@@ -558,13 +558,54 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
     let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
         .ok_or(IMPORT_FIRST)?;
     let mut list = plugin_list(home)?;
-    let resolve = |name: &str| -> Option<PathBuf> {
-        let mods = home.mods();
-        if let Some(p) = find_plugin(&mods, name) { return Some(p); }
-        game.data_file(name)
+    let mods = home.mods();
+    // Master-based topological sort: a plugin loads after every master it lists.
+    // Official plugins stay in their original relative order at the front.
+    let mut order: Vec<String> = list.entries.iter().map(|e| e.name.clone()).collect();
+    let mut masters_of: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for name in &order {
+        let path = find_plugin(&mods, name).or_else(|| game.data_file(name));
+        let masters = path.as_ref().map(|p| plugins::master_names(p)).unwrap_or_default();
+        masters_of.insert(name.to_ascii_lowercase(), masters);
+    }
+    let is_official = |n: &str| {
+        matches!(n.to_ascii_lowercase().as_str(),
+            "falloutnv.esm" | "deadmoney.esm" | "honesthearts.esm" |
+            "oldworldblues.esm" | "lonesomeroad.esm" | "gunrunnersarsenal.esm")
     };
-    // 0.10.0 has no plugins::sort_with_masterlist; keep current order.
-    let _ = resolve;
+    // Stable: keep original order except to satisfy master-before-dependent.
+    let mut changed = true;
+    let mut passes = 0;
+    while changed && passes < order.len() + 1 {
+        changed = false;
+        passes += 1;
+        for i in 0..order.len() {
+            let name = order[i].clone();
+            if is_official(&name) { continue; }
+            let masters = masters_of.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default();
+            for master in &masters {
+                if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
+                    if mi > i {
+                        // Move this plugin to just after its master.
+                        let item = order.remove(i);
+                        let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
+                        order.insert(new_mi + 1, item);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if changed { break; }
+        }
+    }
+    // Rebuild entries in the new order, preserving active flags.
+    let mut new_entries = Vec::new();
+    for name in &order {
+        if let Some(e) = list.entries.iter().find(|e| e.name.eq_ignore_ascii_case(name)) {
+            new_entries.push(e.clone());
+        }
+    }
+    list.entries = new_entries;
     let path = home.plugins_file();
     fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
     fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
