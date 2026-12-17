@@ -1003,8 +1003,15 @@ LinearLayout box = card(r.getString("label"));
         if (installed != null && installed.length() > 0) {
             LinearLayout have = card("Installed mods");
             for (int i = 0; i < installed.length(); i++) {
-                String modName = installed.getString(i);
-                add(have, label(modName, 15, text));
+                JSONObject mod = installed.optJSONObject(i);
+                String modName = mod != null ? mod.optString("name") : installed.optString(i);
+                boolean on = mod == null || mod.optBoolean("on", true);
+                add(have, label(modName + (on ? "" : " (off)"), 15, text));
+                final String mn = modName;
+                add(have, tap(on ? "Disable " + modName : "Enable " + modName, false, true, () -> act(() -> {
+                    send("toggle_mod", "name", mn);
+                    message(on ? "Disabled " + mn : "Enabled " + mn);
+                })));
                 add(have, tap("Remove " + modName, false, true, () -> new android.app.AlertDialog.Builder(activity)
                     .setTitle("Remove mod")
                     .setMessage("Delete " + modName + " from the mods folder?")

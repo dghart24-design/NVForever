@@ -25,6 +25,7 @@ enum Request {
     StageMod { path: PathBuf },
     InstallExtracted { path: PathBuf, name: String },
     UninstallMod { name: String },
+    ToggleMod { name: String },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -160,6 +161,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::StageMod { path } => stage_mod(home, &path),
         Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
         Request::UninstallMod { name } => uninstall_mod(home, &name),
+        Request::ToggleMod { name } => toggle_mod(home, &name),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -665,6 +667,16 @@ fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value,
         "files": files.iter().take(5000).collect::<Vec<_>>(),
     });
     let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
+    {
+        let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+        let game = launch::game_from_ini(&ini);
+        let mut rows = mods::load_mod_rows(home, &ini);
+        if !rows.iter().any(|r| !r.separator && r.name.eq_ignore_ascii_case(&clean)) {
+            rows.push(fnv_install::mod_order::ModLine::module(clean.clone(), true));
+            let _ = mods::write_mod_order(home, game.as_ref(), &rows);
+        }
+        let _ = mods::activate_folder_plugins(home, game.as_ref(), &clean);
+    }
     // Gives the new mod's plugins their lines and turns them on (not those whose masters are missing).
     let mut warnings: Vec<Value> = Vec::new();
     if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
@@ -737,13 +749,47 @@ fn file_overlaps(home: &EngineHome) -> Value {
     json!(overlaps)
 }
 
-fn installed_mods(home: &EngineHome) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(home.mods())
-        .map(|d| d.flatten().filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-            .filter_map(|e| e.file_name().into_string().ok()).collect())
-        .unwrap_or_default();
-    names.sort_by_key(|n| n.to_lowercase());
-    names
+fn installed_mods(home: &EngineHome) -> Vec<Value> {
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let rows = mods::load_mod_rows(home, &ini);
+    let mut out: Vec<Value> = rows.iter().filter(|r| !r.separator).map(|r| {
+        json!({"name": r.name, "on": r.on})
+    }).collect();
+    if let Ok(rd) = std::fs::read_dir(home.mods()) {
+        for e in rd.flatten() {
+            if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
+            let Some(name) = e.file_name().into_string().ok() else { continue };
+            if name.starts_with('.') || plugins::not_a_mod_folder(&name) { continue; }
+            if !out.iter().any(|v| v.get("name").and_then(|n| n.as_str()).map(|s| s.eq_ignore_ascii_case(&name)).unwrap_or(false)) {
+                out.push(json!({"name": name, "on": true}));
+            }
+        }
+    }
+    out
+}
+
+fn toggle_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err("That is not a mod folder name.".into());
+    }
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let game = launch::game_from_ini(&ini);
+    let mut rows = mods::load_mod_rows(home, &ini);
+    let Some(row) = rows.iter_mut().find(|r| !r.separator && r.name.eq_ignore_ascii_case(name)) else {
+        return Err("That mod is not installed.".into());
+    };
+    row.on = !row.on;
+    let now_on = row.on;
+    mods::write_mod_order(home, game.as_ref(), &rows)?;
+    if now_on {
+        let _ = mods::activate_folder_plugins(home, game.as_ref(), name);
+    } else {
+        let _ = mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &rows);
+    }
+    if let Some(g) = game {
+        let _ = plugins::sync(home, &g);
+    }
+    Ok(json!({"name": name, "on": now_on}))
 }
 
 fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
