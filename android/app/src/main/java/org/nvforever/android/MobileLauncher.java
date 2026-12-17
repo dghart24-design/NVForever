@@ -1086,6 +1086,5 @@ LinearLayout box = card(r.getString("label"));
     private void act(Action action) {
         try { action.run(); }
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
-    });
     }
 }
