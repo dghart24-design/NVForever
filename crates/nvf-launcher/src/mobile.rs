@@ -24,6 +24,7 @@ enum Request {
     Plugin { name: String, change: PluginChange },
     StageMod { path: PathBuf },
     InstallExtracted { path: PathBuf, name: String },
+    ImportMod { path: PathBuf, name: Option<String>, replace: Option<bool> },
     UninstallMod { name: String },
     ToggleMod { name: String },
     MoveMod { name: String, up: bool },
@@ -102,12 +103,16 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             };
             // This selects the platform defaults without recording them as explicit row overrides.
             let mut args = start.args();
-            args.push("--android-player-start".into());
-            // Pass enabled mod content layers so the engine uses the launcher's order and enable state.
-            for layer in mods::enabled_mod_layers(home, &ini) {
-                args.push("--mod-layer".into());
-                args.push(layer.to_string_lossy().into_owned());
+            let layers = mods::enabled_mod_layers(home, &ini);
+            if layers.is_empty() {
+                args.push("--no-mod-layers".into());
+            } else {
+                for layer in layers {
+                    args.push("--mod-layer".into());
+                    args.push(layer.to_string_lossy().into_owned());
+                }
             }
+            args.push("--android-player-start".into());
             Ok(json!(args))
         }
         Request::Settings { edits } => Ok(settings(&path, &ini, &edits)),
@@ -161,6 +166,11 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         }
         Request::StageMod { path } => stage_mod(home, &path),
         Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
+        Request::ImportMod { path, name, replace } => {
+            let game = launch::game_from_ini(&ini);
+            let (mod_name, plugins) = mods::import_mod(home, game.as_ref(), &ini, &path, name.as_deref(), replace.unwrap_or(false))?;
+            Ok(json!({"name": mod_name, "plugins": plugins}))
+        }
         Request::UninstallMod { name } => uninstall_mod(home, &name),
         Request::ToggleMod { name } => toggle_mod(home, &name),
         Request::MoveMod { name, up } => move_mod(home, &name, up),
