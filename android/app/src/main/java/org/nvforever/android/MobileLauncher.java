@@ -1050,7 +1050,7 @@ LinearLayout box = card(r.getString("label"));
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));
-        add(plugins, tap("Sort with community rules", false, haveGame, () -> act(() -> {
+        add(plugins, tap("Sort (masters + New Vegas rules)", false, haveGame, () -> act(() -> {
             send("sort_plugins");
             message("Load order sorted with community rules.");
             renderHere();

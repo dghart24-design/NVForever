@@ -608,6 +608,48 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
             if changed { break; }
         }
     }
+    // Small embedded New Vegas rules: plugin must load after the listed ones.
+    // Applied after the master sort; ignored if the target is missing.
+    const NV_RULES: &[(&str, &[&str])] = &[
+        ("YUP - Base Game + All DLC.esm", &["FalloutNV.esm"]),
+        ("Unofficial Patch NVSE.esp", &["YUP - Base Game + All DLC.esm"]),
+        ("The Mod Configuration Menu.esp", &["FalloutNV.esm"]),
+        ("JIP LN NVSE Plugin.esp", &["FalloutNV.esm"]),
+        ("NVAC - New Vegas Anti Crash.esp", &["FalloutNV.esm"]),
+        ("Project Nevada - Core.esm", &["FalloutNV.esm"]),
+        ("Project Nevada - Cyberware.esp", &["Project Nevada - Core.esm"]),
+        ("Project Nevada - Equipment.esm", &["Project Nevada - Core.esm"]),
+        ("Project Nevada - Rebalance.esp", &["Project Nevada - Core.esm"]),
+        ("Nevada Skies.esp", &["FalloutNV.esm"]),
+        ("Weapon Mods Expanded.esp", &["FalloutNV.esm"]),
+        ("WMX-DLCMerged.esp", &["Weapon Mods Expanded.esp"]),
+        ("EVE FNV - All DLC.esp", &["FalloutNV.esm"]),
+        ("More Perks.esm", &["FalloutNV.esm"]),
+        ("More Perks for Dead Money.esp", &["More Perks.esm", "DeadMoney.esm"]),
+        ("More Perks for Honest Hearts.esp", &["More Perks.esm", "HonestHearts.esm"]),
+        ("More Perks for Old World Blues.esp", &["More Perks.esm", "OldWorldBlues.esm"]),
+        ("More Traits.esm", &["FalloutNV.esm"]),
+        ("CASM with MCM.esp", &["The Mod Configuration Menu.esp"]),
+        ("Mission Mojave - Ultimate Edition.esp", &["FalloutNV.esm"]),
+        ("FCO - GlowingOne.esp", &["FalloutNV.esm"]),
+        ("FCOMaster.esm", &["FalloutNV.esm"]),
+        ("New Vegas Redesigned 3.esm", &["FalloutNV.esm"]),
+        ("NVR3_VanillaHairOnly.esp", &["New Vegas Redesigned 3.esm"]),
+    ];
+    for (plugin, after) in NV_RULES {
+        if !order.iter().any(|n| n.eq_ignore_ascii_case(plugin)) { continue; }
+        for master in *after {
+            if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
+                if let Some(pi) = order.iter().position(|n| n.eq_ignore_ascii_case(plugin)) {
+                    if pi < mi {
+                        let item = order.remove(pi);
+                        let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
+                        order.insert(new_mi + 1, item);
+                    }
+                }
+            }
+        }
+    }
     // Rebuild entries in the new order, preserving active flags.
     let mut new_entries = Vec::new();
     for name in &order {
