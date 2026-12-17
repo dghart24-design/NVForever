@@ -1,7 +1,7 @@
 //! Android launcher requests. SAF and HTTPS use Android APIs; the launcher owns decisions and files.
 
 use crate::{catalog, display, launch, news, start, theme};
-use fnv_install::{ini_get, ini_pairs, ini_set, plugins, EngineHome, GameInstall};
+use fnv_install::{ini_get, ini_set, plugins, EngineHome, GameInstall};
 use nvf_settings_layout::menu;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,7 +28,7 @@ enum Request {
     UninstallMod { name: String },
     ToggleMod { name: String },
     MoveMod { name: String, up: bool },
-    ModFolder { name: String, change: String },
+    ModFolder { name: String, change: PluginChange },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -155,7 +155,13 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 return Err("The official game plugins cannot be changed here.".into());
             }
             match change {
-                PluginChange::Toggle => list.entries[i].active = !list.entries[i].active,
+                PluginChange::Toggle => {
+                    let rows = mods::load_mod_rows(home, &ini);
+                    if !list.entries[i].active && mods::plugin_only_in_disabled_folder(home, Some(&game), &rows, &name) {
+                        return Err(format!("Enable the mod folder holding {name} before turning this plugin on."));
+                    }
+                    list.entries[i].active = !list.entries[i].active;
+                }
                 PluginChange::Up if i > 0 && !list.entries[i - 1].name.eq_ignore_ascii_case("FalloutNV.esm") => list.entries.swap(i - 1, i),
                 PluginChange::Down if i + 1 < list.entries.len() && !list.entries[i + 1].name.eq_ignore_ascii_case("FalloutNV.esm") => list.entries.swap(i, i + 1),
                 _ => return Ok(Value::Null),
@@ -175,7 +181,49 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::UninstallMod { name } => uninstall_mod(home, &name),
         Request::ToggleMod { name } => toggle_mod(home, &name),
         Request::MoveMod { name, up } => move_mod(home, &name, up),
-        Request::ModFolder { name, change } => mod_folder(home, &name, &change),
+        Request::ModFolder { name, change } => {
+            let game = ready();
+            let mut rows = mods::load_mod_rows(home, &ini);
+            let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(&name)) else {
+                return Err("The mod folder list has changed.".into());
+            };
+            let folder_name = rows[i].name.clone();
+            let mut toggled_to: Option<bool> = None;
+            match change {
+                PluginChange::Toggle => {
+                    rows[i].on = !rows[i].on;
+                    toggled_to = Some(rows[i].on);
+                }
+                PluginChange::Up => {
+                    if let Some(prev) = (0..i).rev().find(|&j| !rows[j].separator) {
+                        rows.swap(prev, i);
+                    } else {
+                        return Ok(Value::Null);
+                    }
+                }
+                PluginChange::Down => {
+                    if let Some(next) = ((i + 1)..rows.len()).find(|&j| !rows[j].separator) {
+                        rows.swap(i, next);
+                    } else {
+                        return Ok(Value::Null);
+                    }
+                }
+            }
+            mods::write_mod_order(home, game.as_ref(), &rows)?;
+            match toggled_to {
+                Some(false) => {
+                    mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &rows)?;
+                }
+                Some(true) => {
+                    if let Some(g) = game.as_ref() {
+                        plugins::sync(home, g).map_err(|e| e.to_string())?;
+                    }
+                    mods::activate_folder_plugins(home, game.as_ref(), &folder_name)?;
+                }
+                None => {}
+            }
+            Ok(Value::Null)
+        }
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -462,8 +510,9 @@ fn safe_value(value: &str) -> bool {
 fn allowed_row(key: &str) -> bool {
     // Android has no player-report controls. Desktop controls and in-game
     // actions do not represent editable Android INI settings. Split screen
-    // (`split-layout`) shares a desktop screen between two windows: desktop only.
-    !matches!(key, "monitor" | "resolution" | "borderless" | "split-layout" | "dlss-model" | "frame-generation-frames"
+    // (`split-layout`) shares a desktop screen between two windows: desktop only. The GPU
+    // row (#6636) chooses among a desktop's graphics cards.
+    !matches!(key, "monitor" | "gpu" | "resolution" | "borderless" | "split-layout" | "dlss-model" | "frame-generation-frames"
         | "send-reports" | "reports-delete" | "touch-layout-editor-v1" | "touch-practice-v1"
         | "touch-tray-editor-v1" | "mobile-thermal-status")
 }
@@ -483,7 +532,7 @@ fn display_choices(key: &str, home: &Path) -> Option<Vec<display::Choice>> {
 fn settings(path: &Path, ini: &str, edits: &BTreeMap<String, String>) -> Value {
     let catalog = catalog::Catalog::load_mobile(Some(path), &TABS);
     let home = path.parent().unwrap_or(path);
-    let stored: BTreeMap<_, _> = ini_pairs(ini, "Settings").into_iter().collect();
+    let stored = catalog::stored_rows(ini);
     let current = |key: &str| edits.get(key).or_else(|| stored.get(key)).map(String::as_str);
     let holds = |rule: &menu::Rule| {
         let parent = catalog.rows.iter().find(|row| row.key == rule.parent);
@@ -561,8 +610,8 @@ fn control(row: &catalog::Row, value: &str, home: &Path) -> Value {
     }
 }
 
-#[cfg(test)]
 mod mods;
+#[cfg(test)]
 mod tests;
 
 
@@ -628,14 +677,15 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
         ("OldWorldBlues.esm", &["DeadMoney.esm", "HonestHearts.esm"]),
         ("LonesomeRoad.esm", &["DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm"]),
         ("GunRunnersArsenal.esm", &["DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm"]),
-        ("(Caravan|Classic|Mercenary|Tribal)Pack\\.esm", &["DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "OldWorldBlues.esm"]),
+        ("CaravanPack.esm", &["DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "OldWorldBlues.esm"]),
+        ("ClassicPack.esm", &["DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "OldWorldBlues.esm"]),
         ("MercenaryPack.esm", &["ClassicPack.esm"]),
         ("TribalPack.esm", &["ClassicPack.esm", "MercenaryPack.esm"]),
         ("PUPFNV.esm", &["NOPE.esm", "Unofficial Patch NVSE Plus.esp", "YUP - Base Game + All DLC.esm", "YUPDate.esm"]),
         ("Unofficial Patch NVSE Plus.esp", &["NOPE.esm", "YUP - Base Game + All DLC.esm"]),
-        ("YUP - (Honest Hearts|Old World Blues|Lonesome Road|Gun Runners Arsenal)\\.esm", &["YUP - Dead Money.esm"]),
-        ("YUP - (Old World Blues|Lonesome Road|Gun Runners Arsenal)\\.esm", &["YUP - Honest Hearts.esm"]),
-        ("YUP - (Lonesome Road|Gun Runners Arsenal)\\.esm", &["YUP - Old World Blues.esm"]),
+        ("YUP - Honest Hearts.esm", &["YUP - Dead Money.esm"]),
+        ("YUP - Old World Blues.esm", &["YUP - Dead Money.esm", "YUP - Honest Hearts.esm"]),
+        ("YUP - Lonesome Road.esm", &["YUP - Dead Money.esm", "YUP - Honest Hearts.esm", "YUP - Old World Blues.esm"]),
         ("YUP - Gun Runners Arsenal.esm", &["YUP - Lonesome Road.esm"]),
         ("Placement Fixes.esm", &["Landscape Disposition Fix.esm", "Landscape Texture Improvements.esm", "Landscape Texture Improvements TTW.esm", "Landscape Texture Improvements - YUP Patch.esm"]),
         ("Strip Lights Region Fix.esm", &["TaleOfTwoWastelands.esm", "NOPE.esm", "YUP - Base Game + All DLC.esm", "YUPTTW.esm"]),
@@ -895,81 +945,31 @@ fn move_mod(home: &EngineHome, name: &str, up: bool) -> Result<Value, String> {
     let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(name)) else {
         return Err("That mod is not installed.".into());
     };
-    // First line is highest priority. "up" means higher priority (toward index 0).
-    if up && i > 0 {
-        rows.swap(i, i - 1);
-    } else if !up && i + 1 < rows.len() {
-        rows.swap(i, i + 1);
+    // `rows` is lowest priority first, so higher priority is a later row. Separators are skipped.
+    let target = if up {
+        ((i + 1)..rows.len()).find(|&j| !rows[j].separator)
     } else {
-        return Ok(json!({"name": name, "moved": false}));
-    }
+        (0..i).rev().find(|&j| !rows[j].separator)
+    };
+    let Some(j) = target else { return Ok(json!({"name": name, "moved": false})) };
+    rows.swap(i, j);
     mods::write_mod_order(home, game.as_ref(), &rows)?;
     Ok(json!({"name": name, "moved": true}))
 }
 
 fn mod_folders(home: &EngineHome) -> Vec<Value> {
     let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
-    let rows = mods::load_mod_rows(home, &ini);
-    // Display lowest-priority first (reverse of file order) so the UI matches
-    // the test and the layer order the engine receives.
-    let mut filtered: Vec<_> = rows.iter().filter(|r| !r.separator).collect();
-    filtered.reverse();
-    filtered.into_iter().map(|r| {
-        let path = home.mods().join(&r.name);
-        let root = plugins::mod_content_root(&path);
-        let mut count = 0;
-        if root.is_dir() {
-            let _ = std::fs::read_dir(&root).map(|d| {
-                for e in d.flatten() {
-                    let n = e.file_name().to_string_lossy().to_lowercase();
-                    if n.ends_with(".esp") || n.ends_with(".esm") { count += 1; }
-                }
-            });
-        }
-        json!({"name": r.name, "enabled": r.on, "pluginCount": count, "kind": ""})
-    }).collect()
-}
-
-fn mod_folder(home: &EngineHome, name: &str, change: &str) -> Result<Value, String> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
-        return Err("That is not a mod folder name.".into());
-    }
-    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
-    let game = launch::game_from_ini(&ini);
-    let mut rows = mods::load_mod_rows(home, &ini);
-    let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(name)) else {
-        return Err("That mod is not installed.".into());
-    };
-    match change {
-        // "up" moves toward lower priority (later in the file), skipping separators.
-        "up" => {
-            if let Some(j) = (i + 1..rows.len()).find(|&k| !rows[k].separator) {
-                rows.swap(i, j);
-            }
-        }
-        "down" => {
-            if let Some(j) = (0..i).rev().find(|&k| !rows[k].separator) {
-                rows.swap(i, j);
-            }
-        }
-        "toggle" => {
-            rows[i].on = !rows[i].on;
-            let now_on = rows[i].on;
-            mods::write_mod_order(home, game.as_ref(), &rows)?;
-            if now_on {
-                let _ = mods::activate_folder_plugins(home, game.as_ref(), name);
-            } else {
-                let _ = mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &rows);
-            }
-            if let Some(g) = game {
-                let _ = plugins::sync(home, &g);
-            }
-            return Ok(Value::Null);
-        }
-        _ => return Err("Unknown change.".into()),
-    }
-    mods::write_mod_order(home, game.as_ref(), &rows)?;
-    Ok(Value::Null)
+    // `load_mod_rows` is already lowest priority first, the order the engine gets its layers in.
+    mods::load_mod_rows(home, &ini)
+        .iter()
+        .filter(|r| !r.separator)
+        .map(|r| {
+            let folder = home.mods().join(&r.name);
+            let count = plugins::plugins_in_tree(&folder).len();
+            let kind = crate::mod_archive::folder_kind(&mods::folder_file_keys(&folder));
+            json!({"name": r.name, "enabled": r.on, "pluginCount": count, "kind": kind})
+        })
+        .collect()
 }
 
 fn installed_mods(home: &EngineHome) -> Vec<Value> {

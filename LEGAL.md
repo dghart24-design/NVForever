@@ -226,3 +226,10 @@ The capture plugin `nvf_capture` is a separate program that runs inside the orig
 game. It is under the same licence with an additional permission under GPLv3 section 7
 to be combined with the game and the xNVSE script extender
 ([tools/capture/nvf_capture/LICENSE-EXCEPTION.txt](tools/capture/nvf_capture/LICENSE-EXCEPTION.txt)).
+
+## Embedded load-order rules
+
+The plugin sort in crates/nvf-launcher/src/mobile.rs includes a subset of
+"load after" pairs derived from the LOOT Fallout New Vegas masterlist.
+These are factual dependency relationships, not copied code. See
+https://github.com/loot/falloutnv for the source.
