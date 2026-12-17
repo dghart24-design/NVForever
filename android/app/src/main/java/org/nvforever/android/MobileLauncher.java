@@ -1030,10 +1030,6 @@ LinearLayout box = card(r.getString("label"));
             if (overlaps.length() > 12) add(ov, label("… and " + (overlaps.length() - 12) + " more", 13, weak));
         }
                 LinearLayout plugins = card("Plugin load order");
-        add(plugins, tap("Deploy mods to game Data", false, haveGame, () -> act(() -> {
-            send("deploy_mods");
-            message("Deployed. Plugin list refreshed.");
-        })));
         JSONArray items = model.getJSONArray("entries");
         boolean haveGame = !state.isNull("folder");
         if (!haveGame) add(plugins, label("Import your game folder to manage its plugins.", 15, weak));

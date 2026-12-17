@@ -28,7 +28,6 @@ enum Request {
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
-    DeployMods,
     SetSetting { key: String, value: String },
     SaveStart { fields: start::Fields },
     SetNews { enabled: bool },
@@ -159,7 +158,6 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
-        Request::DeployMods => deploy_mods(home),
         Request::SetSetting { key, value } => set_setting(home, &key, &value),
         Request::SaveStart { fields } => {
             if !safe_value(&fields.quest) || !safe_value(&fields.film) {
@@ -556,44 +554,6 @@ fn install_staged(_home: &EngineHome, _choices: Option<&str>) -> Result<Value, S
 }
 
 fn discard_staged() {}
-
-fn deploy_mods(home: &EngineHome) -> Result<Value, String> {
-    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
-        .ok_or(IMPORT_FIRST)?;
-    let layers = plugins::mod_content_layers(&home.mods());
-    let data = game.data.clone();
-    let mut copied = 0u32;
-    for layer in layers.iter().rev() { // highest priority last so it overwrites
-        if !layer.is_dir() { continue; }
-        copied += copy_layer_into(layer, &data)?;
-    }
-    let _ = plugins::sync(home, &game);
-    Ok(json!({"deployed": copied, "layers": layers.len()}))
-}
-
-fn copy_layer_into(src: &Path, dest: &Path) -> Result<u32, String> {
-    fn walk(src: &Path, base: &Path, dest: &Path, n: &mut u32) -> Result<(), String> {
-        for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, base, dest, n)?;
-            } else if path.is_file() {
-                let rel = path.strip_prefix(base).map_err(|e| e.to_string())?;
-                let to = dest.join(rel);
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                std::fs::copy(&path, &to).map_err(|e| e.to_string())?;
-                *n += 1;
-            }
-        }
-        Ok(())
-    }
-    let mut n = 0u32;
-    walk(src, src, dest, &mut n)?;
-    Ok(n)
-}
 
 fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
     let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())

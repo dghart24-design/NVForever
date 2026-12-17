@@ -2541,6 +2541,30 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     {
         app.insert_resource(bevy::winit::WinitSettings::mobile());
         app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin));
+        // A custom Turnip driver: the JNI hook (adreno_jni.c) opened libvulkan in libadrenotools'
+        // namespace with the driver behind it and exported that loader's `vkGetInstanceProcAddr`
+        // as `NVF_VK_GIPA` (hex). The instance is made from it; on failure the report is logged
+        // and the system's Vulkan loader runs instead.
+        if let Some(address) = std::env::var("NVF_VK_GIPA")
+            .ok()
+            .and_then(|v| usize::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
+            .filter(|a| *a != 0)
+        {
+            // SAFETY: the address came from `dlsym(handle, "vkGetInstanceProcAddr")` on a handle
+            // that stays open for the process's life (adreno_jni.c never closes it).
+            let get_instance_proc_addr: bevy::render::renderer::raw_vulkan_init::VulkanGetInstanceProcAddr =
+                unsafe { std::mem::transmute::<usize, _>(address) };
+            let mut settings = app
+                .world_mut()
+                .get_resource_or_init::<bevy::render::renderer::raw_vulkan_init::RawVulkanInitSettings>();
+            unsafe {
+                settings.set_vulkan_get_instance_proc_addr(get_instance_proc_addr, |result| match result {
+                    Ok(()) => info!("custom Vulkan driver: instance made from it"),
+                    Err(why) => warn!("custom Vulkan driver failed ({why}); using the system driver"),
+                });
+            }
+            info!("custom Vulkan driver requested (NVF_VK_GIPA)");
+        }
     }
     // NVF_FIXED_FRAME_TIME_MS=<ms>: every frame moves the clocks on by that much, whatever the
     // real frame took (Bevy's `TimeUpdateStrategy::ManualDuration`, set before Bevy's time
