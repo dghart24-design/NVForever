@@ -868,19 +868,6 @@ final class MobileLauncher {
             }));
         }
 
-        LinearLayout res = card("Render resolution");
-        add(res, label("Share of the screen the world is drawn at, upscaled with FSR. Applies on next launch. The same choice is in the Display tab's Mobile performance rows.", 14, weak));
-        // The panel's real size: getResources().getDisplayMetrics() leaves out the system bars (1025 on a 1080 panel),
-        // while the game draws on the whole panel.
-        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int heightPx = Math.min(dm.heightPixels, dm.widthPixels);
-        add(res, tap("Native (" + heightPx + "p)", true, editable(), () -> setResolution("Native (100%)")));
-        for (int pct : new int[]{67, 59, 50}) {
-            add(res, tap(pct + "% (about " + Math.round(heightPx * pct / 100f) + "p)", false, editable(), () -> setResolution(pct + "% (FSR)")));
-        }
-        // card() already added res to content
-
         try {
         JSONArray rows = model.getJSONArray("rows");
         String heading = null; boolean any = false;
@@ -1099,12 +1086,6 @@ LinearLayout box = card(r.getString("label"));
     private void act(Action action) {
         try { action.run(); }
         catch (IOException | JSONException e) { message(e.getMessage() == null ? "Launcher operation failed." : e.getMessage()); }
-    }
-void setResolution(String engineValue) {
-        act(() -> {
-            object("set_setting", "key", "mobile-resolution", "value", engineValue);
-            message("Resolution set to " + engineValue + ". Restart the game to apply.");
-            render();
-        });
+    });
     }
 }
