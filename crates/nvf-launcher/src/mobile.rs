@@ -28,6 +28,7 @@ enum Request {
     UninstallMod { name: String },
     ToggleMod { name: String },
     MoveMod { name: String, up: bool },
+    ModFolder { name: String, change: String },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -141,7 +142,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 json!({"name": p.name, "active": p.active, "missingMasters": missing, "offMasters": off})
             }).collect();
             let overlaps = file_overlaps(home);
-            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home), "overlaps": overlaps}))
+            Ok(json!({"fields": start::Fields::read(&ini), "ttw": ttw, "ttwDefaults": start::Fields::ttw(), "entries": entries, "installed": installed_mods(home), "modFolders": mod_folders(home), "overlaps": overlaps}))
         }
         Request::Plugin { name, change } => {
             let game = ready().ok_or(IMPORT_FIRST)?;
@@ -174,6 +175,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::UninstallMod { name } => uninstall_mod(home, &name),
         Request::ToggleMod { name } => toggle_mod(home, &name),
         Request::MoveMod { name, up } => move_mod(home, &name, up),
+        Request::ModFolder { name, change } => mod_folder(home, &name, &change),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -467,7 +469,8 @@ fn allowed_row(key: &str) -> bool {
 }
 
 fn desktop_choice(key: &str, value: &str) -> bool {
-    matches!(key, "upscaler" | "frame-generation") && value.to_ascii_lowercase().contains("dlss")
+    let v = value.to_ascii_lowercase();
+    matches!(key, "upscaler" | "frame-generation") && (v.contains("dlss") || v.contains("metalfx"))
 }
 
 fn display_choices(key: &str, home: &Path) -> Option<Vec<display::Choice>> {
@@ -902,6 +905,71 @@ fn move_mod(home: &EngineHome, name: &str, up: bool) -> Result<Value, String> {
     }
     mods::write_mod_order(home, game.as_ref(), &rows)?;
     Ok(json!({"name": name, "moved": true}))
+}
+
+fn mod_folders(home: &EngineHome) -> Vec<Value> {
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let rows = mods::load_mod_rows(home, &ini);
+    // Display lowest-priority first (reverse of file order) so the UI matches
+    // the test and the layer order the engine receives.
+    let mut filtered: Vec<_> = rows.iter().filter(|r| !r.separator).collect();
+    filtered.reverse();
+    filtered.into_iter().map(|r| {
+        let path = home.mods().join(&r.name);
+        let root = plugins::mod_content_root(&path);
+        let mut count = 0;
+        if root.is_dir() {
+            let _ = std::fs::read_dir(&root).map(|d| {
+                for e in d.flatten() {
+                    let n = e.file_name().to_string_lossy().to_lowercase();
+                    if n.ends_with(".esp") || n.ends_with(".esm") { count += 1; }
+                }
+            });
+        }
+        json!({"name": r.name, "enabled": r.on, "pluginCount": count, "kind": ""})
+    }).collect()
+}
+
+fn mod_folder(home: &EngineHome, name: &str, change: &str) -> Result<Value, String> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err("That is not a mod folder name.".into());
+    }
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let game = launch::game_from_ini(&ini);
+    let mut rows = mods::load_mod_rows(home, &ini);
+    let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(name)) else {
+        return Err("That mod is not installed.".into());
+    };
+    match change {
+        // "up" moves toward lower priority (later in the file), skipping separators.
+        "up" => {
+            if let Some(j) = (i + 1..rows.len()).find(|&k| !rows[k].separator) {
+                rows.swap(i, j);
+            }
+        }
+        "down" => {
+            if let Some(j) = (0..i).rev().find(|&k| !rows[k].separator) {
+                rows.swap(i, j);
+            }
+        }
+        "toggle" => {
+            rows[i].on = !rows[i].on;
+            let now_on = rows[i].on;
+            mods::write_mod_order(home, game.as_ref(), &rows)?;
+            if now_on {
+                let _ = mods::activate_folder_plugins(home, game.as_ref(), name);
+            } else {
+                let _ = mods::deactivate_disabled_folder_plugins(home, game.as_ref(), &rows);
+            }
+            if let Some(g) = game {
+                let _ = plugins::sync(home, &g);
+            }
+            return Ok(Value::Null);
+        }
+        _ => return Err("Unknown change.".into()),
+    }
+    mods::write_mod_order(home, game.as_ref(), &rows)?;
+    Ok(Value::Null)
 }
 
 fn installed_mods(home: &EngineHome) -> Vec<Value> {
