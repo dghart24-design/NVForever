@@ -1012,6 +1012,14 @@ LinearLayout box = card(r.getString("label"));
                     send("toggle_mod", "name", mn);
                     message(on ? "Disabled " + mn : "Enabled " + mn);
                 })));
+                add(have, tap("Higher priority", false, true, () -> act(() -> {
+                    send("move_mod", "name", mn, "up", true);
+                    message("Moved " + mn + " up.");
+                })));
+                add(have, tap("Lower priority", false, true, () -> act(() -> {
+                    send("move_mod", "name", mn, "up", false);
+                    message("Moved " + mn + " down.");
+                })));
                 add(have, tap("Remove " + modName, false, true, () -> new android.app.AlertDialog.Builder(activity)
                     .setTitle("Remove mod")
                     .setMessage("Delete " + modName + " from the mods folder?")
@@ -1030,9 +1038,11 @@ LinearLayout box = card(r.getString("label"));
             for (int i = 0; i < Math.min(overlaps.length(), 12); i++) {
                 JSONObject o = overlaps.getJSONObject(i);
                 String file = o.optString("file");
+                String winner = o.optString("winner", "");
                 JSONArray ms = o.optJSONArray("mods");
-                String who = ms == null ? "" : ms.toString().replaceAll("[\[\]"]", "");
-                add(ov, label(file + " — " + who, 14, text));
+                String who = ms == null ? "" : ms.toString().replaceAll("[\[\]]", "");
+                String line = file + " — winner: " + winner + (who.isEmpty() ? "" : " (" + who + ")");
+                add(ov, label(line, 14, text))
             }
             if (overlaps.length() > 12) add(ov, label("… and " + (overlaps.length() - 12) + " more", 13, weak));
         }

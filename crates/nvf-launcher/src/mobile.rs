@@ -26,6 +26,7 @@ enum Request {
     InstallExtracted { path: PathBuf, name: String },
     UninstallMod { name: String },
     ToggleMod { name: String },
+    MoveMod { name: String, up: bool },
     InstallStaged { choices: Option<String> },
     DiscardStaged,
     SortPlugins,
@@ -162,6 +163,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
         Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
         Request::UninstallMod { name } => uninstall_mod(home, &name),
         Request::ToggleMod { name } => toggle_mod(home, &name),
+        Request::MoveMod { name, up } => move_mod(home, &name, up),
         Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
         Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
@@ -727,6 +729,11 @@ fn file_overlaps(home: &EngineHome) -> Value {
     let mut by_file: HashMap<String, Vec<String>> = HashMap::new();
     let mods = home.mods();
     if !mods.is_dir() { return json!([]); }
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let layers = mods::enabled_mod_layers(home, &ini); // lowest priority first
+    let priority: HashMap<String, usize> = layers.iter().enumerate().map(|(i, p)| {
+        (p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase(), i)
+    }).collect();
     for entry in std::fs::read_dir(&mods).into_iter().flatten().flatten() {
         let path = entry.path();
         if !path.is_dir() { continue; }
@@ -740,13 +747,41 @@ fn file_overlaps(home: &EngineHome) -> Value {
         }
     }
     let mut overlaps = Vec::new();
-    for (file, mods) in by_file {
-        if mods.len() > 1 {
-            overlaps.push(json!({"file": file, "mods": mods}));
+    for (file, mut mods_here) in by_file {
+        if mods_here.len() > 1 {
+            mods_here.sort_by(|a, b| {
+                let pa = priority.get(&a.to_ascii_lowercase()).copied().unwrap_or(0);
+                let pb = priority.get(&b.to_ascii_lowercase()).copied().unwrap_or(0);
+                pb.cmp(&pa) // higher index (later layer) first
+            });
+            let winner = mods_here.first().cloned().unwrap_or_default();
+            overlaps.push(json!({"file": file, "mods": mods_here, "winner": winner}));
         }
     }
     overlaps.sort_by(|a, b| a["file"].as_str().unwrap_or("").cmp(b["file"].as_str().unwrap_or("")));
     json!(overlaps)
+}
+
+fn move_mod(home: &EngineHome, name: &str, up: bool) -> Result<Value, String> {
+    if name.is_empty() || name.contains(['/', '\\', '\0']) {
+        return Err("That is not a mod folder name.".into());
+    }
+    let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
+    let game = launch::game_from_ini(&ini);
+    let mut rows = mods::load_mod_rows(home, &ini);
+    let Some(i) = rows.iter().position(|r| !r.separator && r.name.eq_ignore_ascii_case(name)) else {
+        return Err("That mod is not installed.".into());
+    };
+    // First line is highest priority. "up" means higher priority (toward index 0).
+    if up && i > 0 {
+        rows.swap(i, i - 1);
+    } else if !up && i + 1 < rows.len() {
+        rows.swap(i, i + 1);
+    } else {
+        return Ok(json!({"name": name, "moved": false}));
+    }
+    mods::write_mod_order(home, game.as_ref(), &rows)?;
+    Ok(json!({"name": name, "moved": true}))
 }
 
 fn installed_mods(home: &EngineHome) -> Vec<Value> {
