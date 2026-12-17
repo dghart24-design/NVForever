@@ -101,6 +101,11 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             // This selects the platform defaults without recording them as explicit row overrides.
             let mut args = start.args();
             args.push("--android-player-start".into());
+            // Pass enabled mod content layers so the engine uses the launcher's order and enable state.
+            for layer in mods::enabled_mod_layers(home, &ini) {
+                args.push("--mod-layer".into());
+                args.push(layer.to_string_lossy().into_owned());
+            }
             Ok(json!(args))
         }
         Request::Settings { edits } => Ok(settings(&path, &ini, &edits)),
@@ -719,7 +724,7 @@ fn file_overlaps(home: &EngineHome) -> Value {
         let mut files = Vec::new();
         list_files(&root, &root, &mut files);
         for rel in files {
-            by_file.entry(rel).or_default().push(mod_name.clone());
+            by_file.entry(rel.to_ascii_lowercase()).or_default().push(mod_name.clone());
         }
     }
     let mut overlaps = Vec::new();
