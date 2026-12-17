@@ -1040,9 +1040,9 @@ LinearLayout box = card(r.getString("label"));
                 String file = o.optString("file");
                 String winner = o.optString("winner", "");
                 JSONArray ms = o.optJSONArray("mods");
-                String who = ms == null ? "" : ms.toString().replaceAll("[\[\]]", "");
+                String who = ms == null ? "" : ms.toString().replaceAll("[\\[\\]]", "");
                 String line = file + " — winner: " + winner + (who.isEmpty() ? "" : " (" + who + ")");
-                add(ov, label(line, 14, text))
+                add(ov, label(line, 14, text));
             }
             if (overlaps.length() > 12) add(ov, label("… and " + (overlaps.length() - 12) + " more", 13, weak));
         }
