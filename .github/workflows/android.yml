@@ -63,15 +63,10 @@ jobs:
           for lib in libadrenotools.so libhook_impl.so libmain_hook.so; do
             [ -f "$GITHUB_WORKSPACE/native-libs/arm64-v8a/$lib" ] || echo "::warning::$lib was not built, so custom Turnip drivers cannot load in this APK"
           done
-          # The GPU-mapping flag is optional: if this libadrenotools header has no such name, build without it.
-          HDR="$(find "$RUNNER_TEMP/libadrenotools" -path '*adrenotools/driver.h' | head -1)"
-          EXTRA_DEFS=""
-          grep -q ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL "$HDR" || { EXTRA_DEFS="-DNVF_NO_GPU_MAPPING"; echo "::warning::driver.h has no ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL; the GPU memory mapping option is disabled in this APK"; }
           # Compile the JNI wrapper that exports nativeOpenLibvulkan
           "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" \
             --target=aarch64-linux-android29 \
             -I"$(dirname "$(dirname "$(find "$RUNNER_TEMP/libadrenotools" -path '*adrenotools/driver.h' | head -1)")")" \
-            $EXTRA_DEFS \
             -shared -fPIC -llog -ldl \
             -o "$GITHUB_WORKSPACE/native-libs/arm64-v8a/libadreno_jni.so" \
             "$GITHUB_WORKSPACE/android/app/src/main/jni/adreno_jni.c"

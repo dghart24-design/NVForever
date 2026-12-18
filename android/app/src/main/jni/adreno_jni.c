@@ -26,16 +26,12 @@ JNIEXPORT jboolean JNICALL
 Java_org_nvforever_android_AdrenoDriver_nativeOpenLibvulkan(
     JNIEnv *env, jclass clazz,
     jstring nativeLibDir, jstring tmpDir, jstring hookDir,
-    jstring driverName, jstring customDriverDir, jboolean gpuMapping)
+    jstring driverName, jstring customDriverDir)
 {
     (void)clazz; (void)hookDir;
+    /* ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPORT is deliberately not used: it needs the app to call
+     * adrenotools_import_user_mem itself (emulators do; wgpu does not), so it cannot speed this engine up. */
     int flags = ADRENOTOOLS_DRIVER_CUSTOM;
-#ifndef NVF_NO_GPU_MAPPING
-    /* Optional, user-controlled: also load libgsl_alloc_hook.so so the driver can import host memory. */
-    if (gpuMapping) flags |= ADRENOTOOLS_DRIVER_GPU_MAPPING_IMPL;
-#else
-    (void)gpuMapping;
-#endif
     unsetenv("NVF_VK_GIPA");
     const char *nativeLib = (*env)->GetStringUTFChars(env, nativeLibDir, NULL);
     const char *tmp = (*env)->GetStringUTFChars(env, tmpDir, NULL);
@@ -80,4 +76,19 @@ JNIEXPORT jlong JNICALL
 Java_org_nvforever_android_AdrenoDriver_nativeGetVulkanHandle(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     return (jlong)(uintptr_t)g_custom_vulkan;
+}
+
+/* Asks the Adreno kernel driver to hold the GPU at its top clocks (thermal limits still apply).
+ * Independent of the custom driver: it works with the system driver too. Fails quietly when
+ * /dev/kgsl-3d0 cannot be opened or the property is refused. */
+JNIEXPORT jboolean JNICALL
+Java_org_nvforever_android_AdrenoDriver_nativeSetTurbo(JNIEnv *env, jclass clazz, jboolean on) {
+    (void)env; (void)clazz;
+    void *lib = dlopen("libadrenotools.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!lib) { LOGE("turbo: dlopen libadrenotools.so failed: %s", dlerror()); return JNI_FALSE; }
+    void (*set_turbo)(bool) = (void (*)(bool))dlsym(lib, "adrenotools_set_turbo");
+    if (!set_turbo) { LOGE("turbo: adrenotools_set_turbo not found: %s", dlerror()); return JNI_FALSE; }
+    set_turbo(on == JNI_TRUE);
+    LOGI("adrenotools_set_turbo(%d) called", on == JNI_TRUE);
+    return JNI_TRUE;
 }

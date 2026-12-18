@@ -33,17 +33,28 @@ public final class AdrenoDriver {
 
     /** The game process writes these; the launcher process reads them (static fields are per process). */
     private static File statusFile(Context c) { return new File(c.getFilesDir(), "custom_driver_status.txt"); }
-    private static File mappingFlag(Context c) { return new File(c.getFilesDir(), "custom_driver_gpu_mapping"); }
+    private static File turboFlag(Context c) { return new File(c.getFilesDir(), "gpu_turbo"); }
+    private static boolean turboApplied;
 
-    /** Experimental: also load libadrenotools' GPU memory mapping hook. Off by default; takes effect on the next launch. */
-    public static boolean gpuMapping(Context c) { return mappingFlag(c).exists(); }
+    /** Hold the Adreno GPU at its top clocks while the game runs (heat and battery cost; thermal limits still apply). */
+    public static boolean turbo(Context c) { return turboFlag(c).exists(); }
 
-    public static void setGpuMapping(Context c, boolean on) {
-        try { if (on) mappingFlag(c).createNewFile(); else mappingFlag(c).delete(); }
+    public static void setTurbo(Context c, boolean on) {
+        try { if (on) turboFlag(c).createNewFile(); else turboFlag(c).delete(); }
         catch (IOException ignored) { /* the option simply stays as it was */ }
     }
 
+    /** Only Qualcomm Adreno devices have the kernel interface this uses. */
+    public static boolean supportsTurbo() { return isAdreno(); }
+
+    private static void applyTurbo(Context c) {
+        if (!turbo(c) || !isAdreno() || !nativeLoaded) return;
+        try { turboApplied = nativeSetTurbo(true); }
+        catch (Throwable t) { Log.w(TAG, "GPU turbo unavailable", t); }
+    }
+
     private static File attemptMarker(Context c) { return new File(c.getFilesDir(), "custom_driver_attempt"); }
+    private static File crashCount(Context c) { return new File(c.getFilesDir(), "custom_driver_crashes"); }
 
     private static void writeStatus(Context c, String text) {
         try (FileOutputStream out = new FileOutputStream(statusFile(c))) { out.write(text.getBytes(StandardCharsets.UTF_8)); }
@@ -112,18 +123,27 @@ public final class AdrenoDriver {
     public static void tryLoadCustomDriver(Context context) {
         if (attempted) return;
         attempted = true;
+        applyTurbo(context);
         File dir = driverDir(context);
         String so = driverLibrary(dir);
         if (so == null) { Log.i(TAG, "No custom driver installed. Using system Vulkan driver."); return; }
         if (!isAdreno()) { writeStatus(context, "skipped: not an Adreno GPU"); return; }
         if (attemptMarker(context).exists()) {
-            // The last launch with the driver never reached a clean exit: assume it crashed.
+            // The last launch did not exit cleanly. Count it; only disable after two in a row.
             attemptMarker(context).delete();
-            File off = new File(context.getFilesDir(), DIR_NAME + ".disabled");
-            deleteRecursive(off);
-            if (dir.renameTo(off)) {
-                writeStatus(context, "disabled: the previous launch with it did not exit cleanly. Re-import the ZIP to try again");
-                return;
+            int n = 0;
+            try { n = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(crashCount(context).toPath())).trim()); } catch (Exception ignored) {}
+            n++;
+            try { java.nio.file.Files.write(crashCount(context).toPath(), String.valueOf(n).getBytes()); } catch (Exception ignored) {}
+            if (n >= 2) {
+                File off = new File(context.getFilesDir(), DIR_NAME + ".disabled");
+                deleteRecursive(off);
+                if (dir.renameTo(off)) {
+                    writeStatus(context, "disabled after two unclean exits. Re-import the ZIP to try again");
+                    return;
+                }
+            } else {
+                writeStatus(context, "previous launch did not exit cleanly; trying again");
             }
         }
         if (!nativeLoaded) { writeStatus(context, "unavailable: libadrenotools is not in this build"); return; }
@@ -134,8 +154,7 @@ public final class AdrenoDriver {
                 context.getCacheDir().getAbsolutePath(),
                 context.getApplicationInfo().nativeLibraryDir,
                 so,
-                dir.getAbsolutePath() + File.separator,
-                gpuMapping(context));
+                dir.getAbsolutePath() + File.separator);
             if (ok) writeStatus(context, "loaded (" + so + "); the engine confirms use in the game log");
             else { attemptMarker(context).delete(); writeStatus(context, "failed to load (" + so + "); using the system driver"); }
         } catch (Throwable t) {
@@ -146,11 +165,18 @@ public final class AdrenoDriver {
     }
 
     /** The game ended cleanly, so the driver did not crash it. */
-    public static void markHealthy(Context context) { attemptMarker(context).delete(); }
+    public static void markHealthy(Context context) {
+        attemptMarker(context).delete();
+        crashCount(context).delete();
+        // Hand the clocks back to Android's governor once the game is closed.
+        if (turboApplied) { try { nativeSetTurbo(false); } catch (Throwable ignored) { } turboApplied = false; }
+    }
 
     private static native boolean nativeOpenLibvulkan(
         String nativeLibDir, String tmpDir, String hookDir,
-        String driverName, String customDriverDir, boolean gpuMapping);
+        String driverName, String customDriverDir);
+
+    private static native boolean nativeSetTurbo(boolean on);
 
     public static boolean clear(Context context) {
         attemptMarker(context).delete();

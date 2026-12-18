@@ -853,13 +853,16 @@ final class MobileLauncher {
         add(gpu, label(AdrenoDriver.status(activity), 15, text));
         add(gpu, label("Import an AdrenoTools/Turnip ZIP to try Mesa Turnip instead of the system driver. Restart the game after changing. Requires the libadrenotools hook (still experimental).", 14, weak));
         add(gpu, tap(AdrenoDriver.isInstalled(activity) ? "Replace driver ZIP" : "Import driver ZIP", true, editable(), activity::pickDriverZip));
-        if (AdrenoDriver.isInstalled(activity)) {
-            boolean mapping = AdrenoDriver.gpuMapping(activity);
-            add(gpu, tap("GPU memory mapping hook: " + (mapping ? "On" : "Off") + " (experimental, next launch)", false, editable(), () -> {
-                AdrenoDriver.setGpuMapping(activity, !mapping);
-                message("GPU memory mapping hook " + (mapping ? "off" : "on") + ". Restart the game to apply; if the game fails to start, turn it off again.");
+        if (AdrenoDriver.supportsTurbo()) {
+            boolean turbo = AdrenoDriver.turbo(activity);
+            add(gpu, label("GPU turbo holds the Adreno GPU at its top clocks while you play, which can smooth frame times in heavy scenes. It runs hotter and uses more battery; thermal limits still apply. Takes effect on the next launch.", 14, text));
+            add(gpu, tap("GPU turbo: " + (turbo ? "On" : "Off") + " (experimental)", false, editable(), () -> {
+                AdrenoDriver.setTurbo(activity, !turbo);
+                message("GPU turbo " + (turbo ? "off" : "on") + ". Restart the game to apply.");
                 renderHere();
             }));
+        }
+        if (AdrenoDriver.isInstalled(activity)) {
             add(gpu, tap("Clear custom driver", false, editable(), () -> {
                 if (AdrenoDriver.clear(activity)) {
                     message("Custom driver cleared. Using system Vulkan driver on next launch.");
