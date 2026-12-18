@@ -202,6 +202,7 @@ public final class GameActivity extends NativeActivity {
         loadingDialog = dialog.create(); loadingDialog.show();
     }
     private void returnToLauncher() {
+        AdrenoDriver.markHealthy(this); // user chose to leave; not a driver crash
         sendLoading(RestartActivity.FAILURE);
         startActivity(new Intent(this, LauncherActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         finish(); android.os.Process.killProcess(android.os.Process.myPid());
@@ -254,6 +255,7 @@ public final class GameActivity extends NativeActivity {
         return "";
     }
     public String engineStopped(String reason) {
+        AdrenoDriver.markHealthy(this); // engine requested a clean stop (pause-menu exit); not a driver crash
         sendLoading(RestartActivity.FAILURE);
         runOnUiThread(() -> {
             if (!reason.isEmpty()) startActivity(new Intent(this, LauncherActivity.class)
