@@ -929,3 +929,15 @@ fn import_mod_surfaces_metadata_rollback_errors_and_still_attempts_both_files() 
         assert_eq!(fs::read(home.mods().join("RollMod2/Old.esp")).unwrap(), b"TES4_V1");
     }
 }
+
+#[test]
+fn glob_match_handles_wildcards_and_case() {
+    use super::glob_match;
+    assert!(glob_match("Bashed Patch*.esp", "Bashed Patch, 0.esp"));
+    assert!(glob_match("bashed patch*.ESP", "Bashed Patch.esp"));
+    assert!(glob_match("Strip Lights Region Fix - *.esp", "Strip Lights Region Fix - TTW.esp"));
+    assert!(!glob_match("Bashed Patch*.esp", "Bashed Patch.esm"));
+    assert!(!glob_match("Bashed Patch*.esp", "My Bashed Patch.esp"));
+    assert!(glob_match("Placement Fixes.esm", "placement fixes.ESM"));
+    assert!(!glob_match("Placement Fixes.esm", "Placement Fixes.esp"));
+}

@@ -36,6 +36,7 @@ public final class LauncherActivity extends Activity {
     }
     @Override public void onResume() {
         super.onResume();
+        AdrenoDriver.restoreClocks(this); // the game is not running: undo GPU turbo a crash may have left on
         if (launcher == null) return;
         String error = getIntent().getStringExtra("error");
         getIntent().removeExtra("error");

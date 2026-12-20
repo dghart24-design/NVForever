@@ -35,6 +35,8 @@ public final class AdrenoDriver {
     private static File statusFile(Context c) { return new File(c.getFilesDir(), "custom_driver_status.txt"); }
     private static File turboFlag(Context c) { return new File(c.getFilesDir(), "gpu_turbo"); }
     private static boolean turboApplied;
+    /** Present while the GPU may still be held at top clocks, so any later process can hand them back. */
+    private static File turboActive(Context c) { return new File(c.getFilesDir(), "gpu_turbo_active"); }
 
     /** Hold the Adreno GPU at its top clocks while the game runs (heat and battery cost; thermal limits still apply). */
     public static boolean turbo(Context c) { return turboFlag(c).exists(); }
@@ -49,7 +51,10 @@ public final class AdrenoDriver {
 
     private static void applyTurbo(Context c) {
         if (!turbo(c) || !isAdreno() || !nativeLoaded) return;
-        try { turboApplied = nativeSetTurbo(true); }
+        try {
+            turboApplied = nativeSetTurbo(true);
+            if (turboApplied) turboActive(c).createNewFile();
+        }
         catch (Throwable t) { Log.w(TAG, "GPU turbo unavailable", t); }
     }
 
@@ -168,8 +173,18 @@ public final class AdrenoDriver {
     public static void markHealthy(Context context) {
         attemptMarker(context).delete();
         crashCount(context).delete();
-        // Hand the clocks back to Android's governor once the game is closed.
-        if (turboApplied) { try { nativeSetTurbo(false); } catch (Throwable ignored) { } turboApplied = false; }
+        restoreClocks(context);
+    }
+
+    /**
+     * Hand the GPU clocks back to Android's governor. The kernel setting is device-wide, so a game that
+     * crashed or was killed would leave it forced; the launcher calls this too when it comes to the front.
+     */
+    public static void restoreClocks(Context context) {
+        if (!turboActive(context).exists() || !nativeLoaded) return;
+        try { nativeSetTurbo(false); turboActive(context).delete(); }
+        catch (Throwable t) { Log.w(TAG, "could not restore GPU clocks", t); }
+        turboApplied = false;
     }
 
     private static native boolean nativeOpenLibvulkan(
@@ -180,6 +195,7 @@ public final class AdrenoDriver {
 
     public static boolean clear(Context context) {
         attemptMarker(context).delete();
+        crashCount(context).delete();
         statusFile(context).delete();
         deleteRecursive(new File(context.getFilesDir(), DIR_NAME + ".disabled"));
         return deleteRecursive(driverDir(context));
@@ -244,6 +260,7 @@ public final class AdrenoDriver {
             File dest = driverDir(context);
             deleteRecursive(dest);
             attemptMarker(context).delete();
+            crashCount(context).delete(); // a fresh import starts with a clean crash count
             statusFile(context).delete();
             deleteRecursive(new File(context.getFilesDir(), DIR_NAME + ".disabled"));
             if (!staging.renameTo(dest)) { deleteRecursive(staging); return false; }

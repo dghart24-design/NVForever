@@ -689,18 +689,24 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
         ("YUP - Gun Runners Arsenal.esm", &["YUP - Lonesome Road.esm"]),
         ("Placement Fixes.esm", &["Landscape Disposition Fix.esm", "Landscape Texture Improvements.esm", "Landscape Texture Improvements TTW.esm", "Landscape Texture Improvements - YUP Patch.esm"]),
         ("Strip Lights Region Fix.esm", &["TaleOfTwoWastelands.esm", "NOPE.esm", "YUP - Base Game + All DLC.esm", "YUPTTW.esm"]),
-        ("Strip Lights Region Fix - .*\\.esp", &["Strip Lights Region Fix.esp"]),
+        ("Strip Lights Region Fix - *.esp", &["Strip Lights Region Fix.esp"]),
         ("FNV_Optimization.esm", &["AWorldOfPain(Preview).esm", "Masters of the Madre.esm", "OliverSwanickFollower.esp", "TGDLCIO.esm", "vault22FloralOverhaul.esm"]),
-        ("Bashed Patch.*\\.esp", &["FNVMerged.esp", "MergedPatch.esp"]),
+        ("Bashed Patch*.esp", &["FNVMerged.esp", "MergedPatch.esp"]),
         ("Smashed Patch.esp", &["TES5Merged.esp"]),
         ("HighPriorityLOD.esp", &["FNVLODGen.esp", "VNV LOD Plugins.esp"]),
-        ("HighPriorityLOD_(FreesideOpen|PerformanceTitans|RemasteredQuaries|RevisedMojave|TTW)\\.esp", &["HighPriorityLOD.esp"]),
+        ("HighPriorityLOD_FreesideOpen.esp", &["HighPriorityLOD.esp"]),
+        ("HighPriorityLOD_PerformanceTitans.esp", &["HighPriorityLOD.esp"]),
+        ("HighPriorityLOD_RemasteredQuaries.esp", &["HighPriorityLOD.esp"]),
+        ("HighPriorityLOD_RevisedMojave.esp", &["HighPriorityLOD.esp"]),
+        ("HighPriorityLOD_TTW.esp", &["HighPriorityLOD.esp"]),
         ("HighPriorityLOD_RevisedMojave.esp", &["VNV LOD Plugins.esp"]),
-        ("TreeLOD_(Vanilla|MFO)\\.esp", &["FNVLODGen.esp", "HighPriorityLOD.esp", "HighPriorityLOD_TTW.esp", "VNV LOD Plugins.esp"]),
+        ("TreeLOD_Vanilla.esp", &["FNVLODGen.esp", "HighPriorityLOD.esp", "HighPriorityLOD_TTW.esp", "VNV LOD Plugins.esp"]),
+        ("TreeLOD_MFO.esp", &["FNVLODGen.esp", "HighPriorityLOD.esp", "HighPriorityLOD_TTW.esp", "VNV LOD Plugins.esp"]),
         ("VNV LOD Plugins.esp", &["FNVLODGen.esp"]),
         ("EVE FNV - ALL DLC.esp", &["Improved Sound FX.esp"]),
         ("Book of Steel.esp", &["Boacombat2glove", "boa ncrpahelmet.esp"]),
-        ("PAVE_NV(_TTW)?\\.esp", &["boa ncrpahelmet.esp", "Book of Steel.esp", "fixy crap ttw.esp", "fixy crap ue.esp"]),
+        ("PAVE_NV.esp", &["boa ncrpahelmet.esp", "Book of Steel.esp", "fixy crap ttw.esp", "fixy crap ue.esp"]),
+        ("PAVE_NV_TTW.esp", &["boa ncrpahelmet.esp", "Book of Steel.esp", "fixy crap ttw.esp", "fixy crap ue.esp"]),
         ("FNV Realistic Wasteland Lighting - Darker Nights.esp", &["FNV Realistic Wasteland Lighting - Full.esp", "FNV Realistic Wasteland Lighting - No DLC.esp"]),
         ("Weathers Revised.esp", &["Perfect Skies.esp"]),
         ("ILO - Dead Money.esp", &["ILO - Fallout New Vegas.esp"]),
@@ -767,15 +773,18 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
         ("BraveNewWorld.esm", &["New Vegas Redesigned 3.esm"]),
         ("47 ENB Weather - TTW Patch.esp", &["47 ENB Weather.esp"]),
     ];
-    for (plugin, after) in NV_RULES {
-        if !order.iter().any(|n| n.eq_ignore_ascii_case(plugin)) { continue; }
-        for master in *after {
-            if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
-                if let Some(pi) = order.iter().position(|n| n.eq_ignore_ascii_case(plugin)) {
-                    if pi < mi {
-                        let item = order.remove(pi);
-                        let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
-                        order.insert(new_mi + 1, item);
+    for (pattern, after) in NV_RULES {
+        // A `*` in the pattern stands for any run of characters (Bashed Patch, 0.esp ...).
+        let matching: Vec<String> = order.iter().filter(|n| glob_match(pattern, n)).cloned().collect();
+        for plugin in matching {
+            for master in *after {
+                if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
+                    if let Some(pi) = order.iter().position(|n| n.eq_ignore_ascii_case(&plugin)) {
+                        if pi < mi {
+                            let item = order.remove(pi);
+                            let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
+                            order.insert(new_mi + 1, item);
+                        }
                     }
                 }
             }
@@ -793,6 +802,33 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
     fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
     fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
     Ok(json!({"sorted": list.entries.len()}))
+}
+
+/// Case-insensitive match of a plugin name against a pattern whose only special character is `*`.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let n: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
+    while ni < n.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == n[ni] {
+            pi += 1;
+            ni += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {

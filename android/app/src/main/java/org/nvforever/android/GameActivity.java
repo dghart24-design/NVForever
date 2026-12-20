@@ -255,7 +255,9 @@ public final class GameActivity extends NativeActivity {
         return "";
     }
     public String engineStopped(String reason) {
-        AdrenoDriver.markHealthy(this); // engine requested a clean stop (pause-menu exit); not a driver crash
+        // An empty reason is the pause-menu exit. A reason is an error (a lost GPU device, GPU memory):
+        // that must still count against a custom driver, so it only hands the clocks back.
+        if (reason.isEmpty()) AdrenoDriver.markHealthy(this); else AdrenoDriver.restoreClocks(this);
         sendLoading(RestartActivity.FAILURE);
         runOnUiThread(() -> {
             if (!reason.isEmpty()) startActivity(new Intent(this, LauncherActivity.class)
