@@ -80,6 +80,7 @@ pub(crate) enum WindowSystem {
     Wayland,
     /// An X11 window: an X11 desktop, or XWayland on a Wayland one.
     X11,
+    Android,
     Other,
 }
 
@@ -90,6 +91,7 @@ impl WindowSystem {
             H::Win32(_) | H::WinRt(_) => Self::Windows,
             H::Wayland(_) => Self::Wayland,
             H::Xlib(_) | H::Xcb(_) => Self::X11,
+            H::AndroidNdk(_) => Self::Android,
             _ => Self::Other,
         }
     }
@@ -103,7 +105,7 @@ fn no_hdr_text(system: WindowSystem) -> &'static str {
         WindowSystem::Windows => "HDR asked for, but this screen offers no HDR (Windows HDR off?)",
         WindowSystem::X11 => "HDR asked for, but an X11 window offers no HDR (it needs a Wayland window)",
         WindowSystem::Wayland => "HDR asked for, but this screen offers no HDR (HDR off in the desktop's display settings?)",
-        WindowSystem::Other => "HDR asked for, but this screen offers no HDR",
+        WindowSystem::Android | WindowSystem::Other => "HDR asked for, but this screen offers no HDR",
     }
 }
 

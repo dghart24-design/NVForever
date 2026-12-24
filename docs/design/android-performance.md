@@ -13,3 +13,13 @@
 [design] AndroidPerformance owns only PowerManager/listener and a Handler sample task. It starts after Activity resume, samples immediately, polls each10seconds, unregisters and invalidates generation before pause/destroy. Stale queued callbacks cannot update a later generation. snapshot is a bounded four-number string read through the existing JNI Activity string boundary; no identifiers, logs, paths or device telemetry. The controller-owned GameActivity receives a separate hook patch, with no window/insets/input changes.
 
 [design] Validation includes actual Java host lifecycle/state tests, SDK35 compile of the adapter, pure Rust policy replay (threshold/hysteresis/unsupported/lifecycle/manualcaps), and authored combined App/settings tests confirming canonical values and persistence survive thermal changes and actual UpscalerStatus receives adjusted quality. Root admits the larger engine checks separately. No phone, GPU or runtime performance gain is claimed from source tests.
+
+## Frame threads and the resolution row (2026-12-24)
+
+[observed 2026-12-24, Retroid Pocket 6, Mesa Turnip 26.3.0-devel, Doc Mitchell's house, GPU turbo on] The frame split read main 42.4 ms (extract 29.4), render 40.1 (wait 0.1), GPU 7.4 (the passes Bevy times) at 24 FPS, with the game using 0.8 of a core; 67% world resolution did not change the frame rate. The GPU's passes do not set that frame, and the two threads together had less processor time than the render span is long, so the render thread sleeps in part of it. What it waits for is not known yet.
+
+[design] `android_cpu.rs` keeps the main, render and compute threads off the slowest core cluster, raises the first two threads' priority and opens a performance hint session. `cpu-cache-placement=off` in `NVForever.ini` leaves the cores alone. Their effect is not measured yet.
+
+[design] The frame split has two more rows on Android: THREADS (the main and render threads' processor time) and RENDER (prepare, record, finish, submit, present). They are there to name the wait above.
+
+[design] Display > Resolution takes the screen's size from the window's surface and offers half, two thirds and three quarters of it as a render scale (`window_mode.rs` `FullScreenPlatform::Android`).

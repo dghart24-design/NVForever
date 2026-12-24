@@ -3,6 +3,9 @@
 //! on the logical processors that share the largest L3, and Bevy's task pools are sized to
 //! them. docs/design/frame-rate-audit.md §6 has the measurements and the rules (#1842).
 //!
+//! On Android the setting covers another choice, keeping the frame threads off the slowest
+//! cores: android_cpu.rs. The rest of these notes are Windows'.
+//!
 //! **When.** Only on Windows, decided once in `main()` before any thread pool or other
 //! thread of the game starts, so every thread made later (Bevy's pools, the render
 //! thread, audio, the read pool, the driver's threads) starts there too. Nothing is done
@@ -348,7 +351,15 @@ pub fn place(cli: Option<Mode>) -> Placement {
     Placement { line, warnings, pool_threads, rayon_line: None }
 }
 
-#[cfg(not(windows))]
+/// Android: the frame threads off the slowest cores (android_cpu.rs); the pools keep Bevy's sizes.
+#[cfg(target_os = "android")]
+mod os {
+    pub fn place() -> (String, Option<usize>) {
+        (crate::android_cpu::choose(), None)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 mod os {
     /// Linux would read `/sys/devices/system/cpu/cpu*/cache/index3` (later).
     pub fn place() -> (String, Option<usize>) {

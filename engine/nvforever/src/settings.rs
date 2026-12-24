@@ -5296,7 +5296,11 @@ fn register_window_display(app: &mut App) {
             key: "resolution",
             group: GROUP_PICTURE,
             label: "Resolution",
-            note: "The window's size, or in full screen the monitor's (its own size: borderless). A new one goes back after 20 seconds unless you keep it.",
+            note: if cfg!(target_os = "android") {
+                "The size the world is drawn at, then stretched to the screen; menus stay sharp. Lower is faster. Used while Upscaler is Off. A new one goes back after 20 seconds unless you keep it."
+            } else {
+                "The window's size, or in full screen the monitor's (its own size: borderless). A new one goes back after 20 seconds unless you keep it."
+            },
             switches: "--size",
             get: |_| false,
             set: |_, _| {},

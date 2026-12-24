@@ -425,6 +425,9 @@ fn split_log(s: &readings::Split) -> String {
     if let Some(g) = s.gpu_ms {
         out += &format!(", GPU {g:.1} ms");
     }
+    if let Some(p) = &s.parts {
+        out += &format!("; threads {}; render {}", readings::threads_text(p), readings::render_text(p));
+    }
     out
 }
 
@@ -576,7 +579,7 @@ mod tests {
 
     #[test]
     fn the_split_log_says_each_part_read() {
-        let s = readings::Split { main_ms: 5.54, extract_ms: 0.0, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38) };
+        let s = readings::Split { main_ms: 5.54, extract_ms: 0.0, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38), parts: None };
         assert_eq!(split_log(&s), "main 5.5 ms, render 6.3 ms (wait 4.0 ms), GPU 2.4 ms");
         let with_extract = readings::Split { main_ms: 8.0, extract_ms: 6.04, ..s };
         assert_eq!(split_log(&with_extract), "main 8.0 ms (extract 6.0 ms), render 6.3 ms (wait 4.0 ms), GPU 2.4 ms");

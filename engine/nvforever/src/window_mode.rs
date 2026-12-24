@@ -14,7 +14,7 @@
 //! is borderless full screen as before, and a smaller one switches the monitor to it
 //! (exclusive full screen at that video mode, its highest refresh rate) [design] on Windows
 //! and X11. On macOS and in a Wayland window, and wherever the monitor has no video mode of
-//! that size, the window stays borderless at the display's size and the scene is drawn to
+//! that size, and on Android, the window stays borderless at the display's size and the scene is drawn to
 //! cost the chosen size instead (a render scale, [`FullScreenPlatform`], #5424, #5657). The two
 //! are kept apart, so leaving full screen gives back the window's size: kept in the INI
 //! as `resolution=<window>;<full screen>` (`desktop`: the monitor's own), e.g.
@@ -84,6 +84,12 @@ pub enum FullScreenPlatform {
     /// lists only its current mode [observed: #5657, GNOME, "monitor HDMI-1 3840x2160, 1 video
     /// modes"], so a render scale instead.
     Wayland,
+    /// An Android device: its screen has no video modes an app may switch to, and winit's one
+    /// monitor there is the app's native window, 0x0 when the monitor is noted before the window
+    /// exists [documented: engine/vendor/winit/src/platform_impl/android/mod.rs
+    /// `MonitorHandle::size`; observed 2026-12-24, Retroid Pocket 6: "Display 1 (0x0)"], so the
+    /// window's surface is the display's size ([`display_size`]) and a smaller one a render scale.
+    Android,
 }
 
 impl Default for FullScreenPlatform {
@@ -99,6 +105,9 @@ impl FullScreenPlatform {
         match (macos, system) {
             (true, _) => Self::MacOs,
             (false, Some(crate::hdr::WindowSystem::Wayland)) => Self::Wayland,
+            (false, Some(crate::hdr::WindowSystem::Android)) => Self::Android,
+            // The window has no handle while the app is in the background.
+            (false, None) if cfg!(target_os = "android") => Self::Android,
             _ => Self::VideoModes,
         }
     }
@@ -115,6 +124,7 @@ impl FullScreenPlatform {
 enum ScaleWhy {
     MacOs,
     Wayland,
+    Android,
     /// Windows or X11, and the monitor lists no video mode of that size.
     NoVideoMode,
 }
@@ -124,6 +134,7 @@ impl ScaleWhy {
         match self {
             ScaleWhy::MacOs => "macOS: a render scale, not a video mode",
             ScaleWhy::Wayland => "Wayland has no video modes: a render scale",
+            ScaleWhy::Android => "Android has no video modes: a render scale",
             ScaleWhy::NoVideoMode => "the monitor has no video mode of that size: a render scale",
         }
     }
@@ -158,13 +169,13 @@ pub struct MonitorInfo {
 
 impl MonitorModes {
     /// The sizes of the video modes, smallest first, none under 640x480. In a Wayland window,
-    /// where the monitor lists only its current mode (#5657), also a half, two thirds and three
+    /// where the monitor lists only its current mode (#5657), and on Android, also a half, two thirds and three
     /// quarters of the display's size each way (even, at its aspect) [design: choices for the
-    /// render scale; 1920x1080 on a 3840x2160 display].
+    /// render scale; 1920x1080 on a 3840x2160 display, 1280x720 on a 1920x1080 one].
     pub fn sizes(&self) -> Vec<UVec2> {
         let mut s: Vec<UVec2> = self.modes.iter().map(|m| m.physical_size).collect();
         s.extend(self.desktop);
-        if self.platform == FullScreenPlatform::Wayland {
+        if matches!(self.platform, FullScreenPlatform::Wayland | FullScreenPlatform::Android) {
             if let Some(d) = self.desktop {
                 s.extend([(1, 2), (2, 3), (3, 4)].map(|(n, k)| (d * n / k) & UVec2::splat(!1)));
             }
@@ -344,6 +355,12 @@ pub fn monitor_load(world: &mut World, text: &str) -> bool {
     true
 }
 
+/// A monitor's size as `platform` shows it: on Android the size of the window's surface, which
+/// fills the screen ([`FullScreenPlatform::Android`]), elsewhere the monitor's own.
+fn display_size(platform: FullScreenPlatform, monitor: UVec2, surface: UVec2) -> UVec2 {
+    if platform == FullScreenPlatform::Android && surface.min_element() > 0 { surface } else { monitor }
+}
+
 /// The primary window, its monitor and its handle (for the window system), as
 /// [`watch_monitor`] reads them.
 type PrimaryWindowOn = (&'static Window, Option<&'static OnMonitor>, Option<&'static bevy::window::RawHandleWrapper>);
@@ -363,16 +380,17 @@ fn watch_monitor(
     mut modes: ResMut<MonitorModes>,
 ) {
     let Ok((w, on, handle)) = windows.single() else { return };
-    let all = ordered(monitors.iter().map(|(e, m, primary)| MonitorInfo { name: m.name.clone().unwrap_or_default(), entity: e, size: m.physical_size(), position: m.physical_position, primary }).collect());
+    let platform = FullScreenPlatform::of(cfg!(target_os = "macos"), handle.map(crate::hdr::WindowSystem::of));
+    let size = |m: &Monitor| display_size(platform, m.physical_size(), w.physical_size());
+    let all = ordered(monitors.iter().map(|(e, m, primary)| MonitorInfo { name: m.name.clone().unwrap_or_default(), entity: e, size: size(m), position: m.physical_position, primary }).collect());
     let target = chosen_index(&MonitorModes { monitors: all.clone(), ..default() }, &choice).map(|i| all[i].entity);
     let monitor = target.and_then(|e| monitors.get(e).ok()).or_else(|| on.and_then(|o| monitors.get(o.0).ok())).or_else(|| monitors.iter().find(|m| m.2)).or_else(|| monitors.iter().next());
     let Some((_, m, _)) = monitor else { return };
     // While waiting on an old run that may still hold an exclusive display mode, do not
     // record a smaller mode as the monitor's desktop size (#3393) [design].
     let handoff_waiting = hidden.as_ref().is_some_and(|h| !h.is_released()) && full.0.is_some();
-    let desktop = if matches!(w.mode, WindowMode::Fullscreen(..)) || handoff_waiting { modes.desktop } else { Some(m.physical_size()) };
+    let desktop = if matches!(w.mode, WindowMode::Fullscreen(..)) || handoff_waiting { modes.desktop } else { Some(size(m)) };
     let current = on.map(|o| o.0);
-    let platform = FullScreenPlatform::of(cfg!(target_os = "macos"), handle.map(crate::hdr::WindowSystem::of));
     if modes.desktop != desktop || modes.modes != m.video_modes || modes.monitors != all || modes.current != current || modes.platform != platform {
         info!("window: monitor {} {}, {} video modes{}", m.name.as_deref().unwrap_or("?"), desktop.map_or("?".to_string(), size_text), m.video_modes.len(), platform_note(platform));
         modes.platform = platform;
@@ -390,6 +408,7 @@ fn platform_note(platform: FullScreenPlatform) -> &'static str {
         FullScreenPlatform::VideoModes => "",
         FullScreenPlatform::MacOs => "; full screen below its size: borderless at its size, a render scale (macOS)",
         FullScreenPlatform::Wayland => "; full screen below its size: borderless at its size, a render scale (Wayland has no video modes)",
+        FullScreenPlatform::Android => "; full screen below its size: a render scale (Android has no video modes)",
     }
 }
 
@@ -407,7 +426,7 @@ fn desired_mode(window: WindowChoice, full: Option<UVec2>, defer: bool, selectio
     match (window, full, defer) {
         (WindowChoice::Windowed, _, _) => WindowMode::Windowed,
         (WindowChoice::Borderless, None, _) | (WindowChoice::Borderless, Some(_), true) => WindowMode::BorderlessFullscreen(selection),
-        // macOS and Wayland: borderless at the display's size, the scene drawn to cost the
+        // macOS, Wayland and Android: borderless at the display's size, the scene drawn to cost the
         // chosen size (`full_screen_render_scale`).
         (WindowChoice::Borderless, Some(_), false) if modes.platform.scales() => WindowMode::BorderlessFullscreen(selection),
         (WindowChoice::Borderless, Some(s), false) => match modes.mode_of(s) {
@@ -723,6 +742,7 @@ fn below_display(s: UVec2, desktop: Option<UVec2>) -> bool {
 /// - A Wayland window ([`FullScreenPlatform::Wayland`], #5657): there is no exclusive full
 ///   screen, so full screen was the display's size and the scene drawn at all of it (4x the
 ///   pixels of 1920x1080 on a 3840x2160 display).
+/// - An Android device ([`FullScreenPlatform::Android`]): its screen has one size.
 /// - Windows and X11, when the monitor lists video modes but none of this size (#5657: the
 ///   same fallback to the display's size [`desired_mode`] makes).
 ///
@@ -736,6 +756,7 @@ fn full_screen_render_scale(window: WindowChoice, full: Option<UVec2>, modes: &M
     let why = match modes.platform {
         FullScreenPlatform::MacOs => ScaleWhy::MacOs,
         FullScreenPlatform::Wayland => ScaleWhy::Wayland,
+        FullScreenPlatform::Android => ScaleWhy::Android,
         FullScreenPlatform::VideoModes if !modes.modes.is_empty() && modes.mode_of(s).is_none() => ScaleWhy::NoVideoMode,
         FullScreenPlatform::VideoModes => return None,
     };
@@ -997,6 +1018,28 @@ mod tests {
         // Elsewhere only the monitor's own modes.
         let x11 = MonitorModes { platform: FullScreenPlatform::VideoModes, ..wayland };
         assert_eq!(x11.sizes(), vec![uhd]);
+    }
+
+    #[test]
+    fn an_android_screen_takes_the_surface_s_size_and_offers_1280x720() {
+        use crate::hdr::WindowSystem as W;
+        let android = FullScreenPlatform::of(false, Some(W::Android));
+        assert_eq!(android, FullScreenPlatform::Android);
+        let (hd, small) = (UVec2::new(1920, 1080), UVec2::new(1280, 720));
+        // winit's monitor was noted before the window existed: 0x0.
+        let desktop = display_size(android, UVec2::ZERO, hd);
+        assert_eq!(desktop, hd);
+        assert_eq!(display_size(android, hd, UVec2::ZERO), hd, "no surface yet");
+        assert_eq!(display_size(FullScreenPlatform::VideoModes, hd, small), hd, "a desktop window's size is not its monitor's");
+        let zero = VideoMode { physical_size: UVec2::ZERO, bit_depth: 32, refresh_rate_millihertz: 60_000 };
+        let modes = MonitorModes { platform: android, desktop: Some(desktop), modes: vec![zero], ..default() };
+        assert_eq!(modes.sizes(), [UVec2::new(960, 540), small, UVec2::new(1440, 810), hd]);
+        // 1280x720 keeps the window and draws the scene smaller.
+        let sel = MonitorSelection::Primary;
+        assert_eq!(desired_mode(WindowChoice::Borderless, Some(small), false, sel, &modes), WindowMode::BorderlessFullscreen(sel));
+        assert_eq!(full_screen_render_scale(WindowChoice::Borderless, Some(small), &modes, false), Some((small, ScaleWhy::Android)));
+        assert_eq!(full_screen_render_scale(WindowChoice::Borderless, None, &modes, false), None);
+        assert!(platform_note(android).contains("Android"));
     }
 
     #[test]

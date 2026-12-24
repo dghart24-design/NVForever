@@ -123,6 +123,8 @@ mod medium_air_demand;
 mod alert;
 mod anim_sounds;
 mod dev_aids;
+#[cfg(any(target_os = "android", test))]
+mod android_cpu;
 mod cpu_placement;
 mod crash;
 /// The process end the `nvforever` bin uses: `_exit(2)` on Linux, past the driver's teardown
@@ -1593,6 +1595,11 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
         task_pool_options.async_compute.max_threads = n;
         info!("test aid NVF_PLAY_TEST_ASYNC_THREADS: {n}");
     }
+    // The frame waits for the compute threads: off the slowest cores (android_cpu.rs).
+    #[cfg(target_os = "android")]
+    {
+        task_pool_options.compute.on_thread_spawn = Some(std::sync::Arc::new(android_cpu::compute_thread));
+    }
     TaskPoolPlugin { task_pool_options }
 }
 
@@ -2540,7 +2547,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     #[cfg(target_os = "android")]
     {
         app.insert_resource(bevy::winit::WinitSettings::mobile());
-        app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin));
+        app.add_plugins((touch::TouchControlsPlugin, android_controller::AndroidControllersPlugin::native(), android_loading::AndroidLoadingPlugin, android_render_diagnostics::AndroidRenderDiagnosticsPlugin, android_render_admission::AndroidRenderAdmissionPlugin, android_cpu::FrameThreadsPlugin));
         // A custom Turnip driver: the JNI hook (adreno_jni.c) opened libvulkan in libadrenotools'
         // namespace with the driver behind it and exported that loader's `vkGetInstanceProcAddr`
         // as `NVF_VK_GIPA` (hex). The instance is made from it; on failure the report is logged

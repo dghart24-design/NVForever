@@ -62,6 +62,15 @@ impl Rendering {
     fn from_request(request: UpscalerChoice) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.request() == request)
     }
+    /// The size the world is drawn at on this screen, for the choice's label; `None` until the
+    /// screen's size is known.
+    fn drawn_size(self, world: &World) -> Option<UVec2> {
+        let screen = world.get_resource::<crate::window_mode::MonitorModes>()?.desktop.filter(|s| s.min_element() > 0)?;
+        Some(match self.request() {
+            UpscalerChoice::Fsr(quality) => quality.render_size(screen),
+            _ => screen,
+        })
+    }
     fn unavailable(self, world: &World) -> Option<String> {
         (self != Self::Native
             && !world
@@ -271,6 +280,8 @@ fn preset_unavailable(world: &World, name: &str) -> Option<String> {
 fn rendering_label(world: &World, name: &str) -> String {
     if rendering_unavailable(world, name).is_some() && rendering_chosen(world) == name {
         format!("{name} (native fallback)")
+    } else if let Some(size) = Rendering::named(name).and_then(|r| r.drawn_size(world)) {
+        format!("{name}, {}", crate::window_mode::size_text(size))
     } else {
         name.to_string()
     }
@@ -698,6 +709,16 @@ mod tests {
             UpscalerChoice::Off
         );
         assert_eq!(app.world().resource::<FramePace>().cap, 60);
+    }
+    #[test]
+    fn a_choice_s_label_names_the_size_drawn_once_the_screen_is_known() {
+        let mut app = app(true);
+        assert_eq!(rendering_label(app.world(), "67% (FSR)"), "67% (FSR)");
+        app.insert_resource(crate::window_mode::MonitorModes { desktop: Some(UVec2::new(1920, 1080)), ..default() });
+        assert_eq!(rendering_label(app.world(), "67% (FSR)"), "67% (FSR), 1280x720");
+        assert_eq!(rendering_label(app.world(), "50% (FSR)"), "50% (FSR), 960x540");
+        assert_eq!(rendering_label(app.world(), "Native (100%)"), "Native (100%), 1920x1080");
+        assert_eq!(rendering_label(app.world(), CUSTOM), CUSTOM);
     }
     #[test]
     fn unsupported_fsr_refuses_the_whole_preset_before_cap_or_render_changes() {

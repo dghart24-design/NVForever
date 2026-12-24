@@ -1638,6 +1638,8 @@ includes Adreno GPUs (for models not already routed to `GpuPreprocessingMode::No
 `is_non_supported_android_device`) alongside Pixel 10, selecting
 `GpuPreprocessingMode::PreprocessingOnly` so `SortedRenderPhase<Transmissive3d>` water draws
 use direct `draw_indexed` instead of compute-culled indirect draws.
+`src/lib.rs` `get_adreno_model` also reads the model from Mesa Turnip's adapter names, which
+put "Turnip" in front of Qualcomm's, so Adreno GPUs take the same path under either driver.
 
 [design] `src/view/window/screenshot.rs` clears the destination before the
 screenshot blit. Its fullscreen triangle replaces every pixel with all color
@@ -1857,6 +1859,9 @@ docs/design/frame-generation.md "Presentation and pacing", h9x000/NVForever#1). 
   generation's log line; and (2026-12-14, #8069) `misses()`, the takes through
   `SurfaceGuard::acquire` that gave no image, so that nvforever's bounce light counts only frames a
   presenter thread really presented (`rtgi_volume/entry/lost.rs` `Present`).
+- (2026-12-24) `renderer::SUBMIT_WAITS`: the time the render thread spent waiting for the frame's
+  command buffers to be finished and in its queue submissions (added here and in
+  bevy_core_pipeline's `submit_pending_command_buffers`), for the frame split's RENDER row.
 
 Review fixes (2026-11-09, h9x000/NVForever#6), marked `NVForever (2026-11-09)`:
 

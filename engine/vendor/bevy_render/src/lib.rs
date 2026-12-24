@@ -595,7 +595,13 @@ pub fn get_adreno_model(adapter_info: &RenderAdapterInfo) -> Option<u32> {
         return None;
     }
 
-    let adreno_model = adapter_info.name.strip_prefix("Adreno (TM) ")?;
+    parse_adreno_model(&adapter_info.name)
+}
+
+/// NVForever: the model number in an Adreno adapter's name. Mesa's Turnip driver puts its own
+/// name in front of Qualcomm's ("Turnip Adreno (TM) 740").
+fn parse_adreno_model(name: &str) -> Option<u32> {
+    let (_, adreno_model) = name.split_once("Adreno (TM) ")?;
 
     // Take suffixes into account (like Adreno 642L).
     Some(
@@ -604,6 +610,19 @@ pub fn get_adreno_model(adapter_info: &RenderAdapterInfo) -> Option<u32> {
             .map_while(|c| c.to_digit(10))
             .fold(0, |acc, digit| acc * 10 + digit),
     )
+}
+
+#[cfg(test)]
+mod adreno_model_tests {
+    use super::parse_adreno_model;
+
+    #[test]
+    fn the_model_is_read_from_qualcomm_s_and_turnip_s_names() {
+        assert_eq!(parse_adreno_model("Adreno (TM) 740"), Some(740));
+        assert_eq!(parse_adreno_model("Turnip Adreno (TM) 740"), Some(740));
+        assert_eq!(parse_adreno_model("Adreno (TM) 642L"), Some(642));
+        assert_eq!(parse_adreno_model("Mali-G715"), None);
+    }
 }
 
 /// Get the Mali driver version if the adapter is a Mali GPU.

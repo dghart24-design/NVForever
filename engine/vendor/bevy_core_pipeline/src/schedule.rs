@@ -284,12 +284,16 @@ pub(crate) fn submit_pending_command_buffers(
     let (mut pending, queue) = state.get_mut(world).unwrap();
     #[cfg(feature = "trace")]
     let buffer_count = pending.len();
+    // NVForever (2026-12-24): timed for the frame split (`bevy_render` `SUBMIT_WAITS`).
+    let started = std::time::Instant::now();
     let mut buffers = pending.finish().peekable();
+    let finished = started.elapsed();
 
     if buffers.peek().is_some() {
         #[cfg(feature = "trace")]
         let _span = info_span!("queue_submit", count = buffer_count).entered();
         queue.submit(buffers);
+        bevy_render::renderer::SUBMIT_WAITS.add(finished, started.elapsed() - finished);
     }
 }
 

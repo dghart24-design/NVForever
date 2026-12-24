@@ -34,6 +34,11 @@
 //!   the next start. Without timestamp queries on the device, or without the plugin, the
 //!   GPU part is left out.
 //!
+//! - **threads** and **render** (rows of their own, on Android only, [`PARTS`]): the processor
+//!   time of the main and render threads' spans, and the render span's parts: preparing,
+//!   recording the passes, waiting for the command buffers to be finished, the queue submission
+//!   and the present. A span far longer than its processor time slept; the parts say where.
+//!
 //! Timestamps cost a little GPU time and a read-back each frame. When the overlay alone
 //! added the plugin, its recorder (`DiagnosticsRecorder`) is taken out of the render world
 //! while the row is not shown ([`gate_recorder`]): the passes record nothing without it
@@ -57,11 +62,12 @@ use bevy::diagnostic::DiagnosticsStore;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::diagnostic::{DiagnosticsRecorder, RenderDiagnosticsPlugin, RenderDiagnosticsRecorded};
-use bevy::render::renderer::RenderDevice;
+use bevy::render::renderer::{render_system, RenderDevice, SUBMIT_WAITS};
+use bevy::render::view::SWAPCHAIN_WAITS;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use nvf_play::settings::{switch_after_ini, GivenSwitches};
 
-use super::readings::{gpu_frame_ms, Rows, Split, WINDOW};
+use super::readings::{gpu_frame_ms, Parts, Rows, Split, WINDOW};
 
 // One accumulator in one `AtomicU64`: the generation of the showing it counts for (8
 // bits), the frames (20 bits) and their microseconds (36 bits). A frame is added and the
@@ -165,6 +171,8 @@ pub struct Clock {
     extract: Acc,
     render: Acc,
     wait: Acc,
+    /// The threads' processor time and the render span's parts ([`PARTS`], [`Part`]).
+    parts: [Acc; Part::COUNT],
     /// When the row last started to show (read by the main world only).
     began: Mutex<Option<Instant>>,
 }
@@ -190,7 +198,7 @@ impl Clock {
         // The generation and the empty accumulators first: a span stamped once the row
         // is on is stamped with this showing's.
         let generation = self.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        for a in [&self.main, &self.extract, &self.render, &self.wait] {
+        for a in [&self.main, &self.extract, &self.render, &self.wait].into_iter().chain(&self.parts) {
             a.start(generation);
         }
         if let Ok(mut b) = self.began.lock() {
@@ -214,6 +222,24 @@ impl Clock {
         }
     }
 
+    /// The threads' and the render span's parts since the last call; none without a frame, or
+    /// where they are not measured ([`PARTS`]).
+    fn take_parts(&self) -> Option<Parts> {
+        // All taken before any is judged: a part without a frame leaves no other's window open.
+        let ms = self.parts.each_ref().map(Acc::take_mean_ms);
+        let part = |p: Part| ms[p as usize];
+        let (finish, submit, present) = (part(Part::Finish)?, part(Part::Submit)?, part(Part::Present)?);
+        Some(Parts {
+            main_cpu: part(Part::MainCpu)?,
+            render_cpu: part(Part::RenderCpu)?,
+            prepare: part(Part::Prepare)?,
+            record: (part(Part::Graph)? - finish - submit - present).max(0.0),
+            finish,
+            submit,
+            present,
+        })
+    }
+
     /// The current showing's generation.
     fn generation(&self) -> u8 {
         self.generation.load(Ordering::Acquire)
@@ -225,13 +251,53 @@ impl Clock {
     }
 }
 
+/// Whether the parts are measured: on Android, where no profiler reaches a player's device
+/// and a frame's time is the processor's more often than on a desktop [design].
+const PARTS: bool = cfg!(target_os = "android");
+
+/// The accumulators of [`Clock::parts`], in [`Clock::take_parts`]'s order.
+#[derive(Clone, Copy)]
+enum Part {
+    MainCpu,
+    RenderCpu,
+    Prepare,
+    /// The whole of `render_system`: recording, finishing, submitting and presenting.
+    Graph,
+    Finish,
+    Submit,
+    Present,
+}
+
+impl Part {
+    const COUNT: usize = 7;
+}
+
+/// The vendored renderer's running totals ([`SUBMIT_WAITS`], [`SWAPCHAIN_WAITS`]) in the order
+/// finish, submit, present, nanoseconds.
+fn render_waits() -> [u64; 3] {
+    let (finish, submit) = SUBMIT_WAITS.totals();
+    [finish, submit, SWAPCHAIN_WAITS.totals().0]
+}
+
+/// The calling thread's processor time while the parts are measured.
+fn thread_cpu() -> Option<f64> {
+    if PARTS { crate::profile::thread_cpu_secs() } else { None }
+}
+
+/// `part` of a frame, the processor time since `before` on the same thread.
+fn add_cpu(clock: &Clock, part: Part, generation: u8, before: Option<f64>) {
+    if let (Some(before), Some(now)) = (before, thread_cpu()) {
+        clock.parts[part as usize].add(generation, Duration::from_secs_f64((now - before).max(0.0)));
+    }
+}
+
 /// The shared [`Clock`], in the main world and the render world.
 #[derive(Resource, Clone, Default)]
 pub struct SplitClock(pub Arc<Clock>);
 
 /// When this frame's main schedule began, while the row shows.
 #[derive(Resource, Default)]
-struct MainSpan(Option<Stamp>);
+struct MainSpan(Option<Stamp>, Option<f64>);
 
 /// When the gap after this frame's main schedule began, while the row shows.
 #[derive(Resource, Default)]
@@ -243,6 +309,10 @@ struct ExtractSpan(Option<Stamp>);
 struct RenderSpan {
     began: Option<Stamp>,
     wait_began: Option<Instant>,
+    /// The render thread's processor time as the schedule began.
+    cpu: Option<f64>,
+    /// When `render_system` began, and the renderer's totals then.
+    graph: Option<(Instant, [u64; 3])>,
 }
 
 /// Whether Bevy's render diagnostics were added when the app was built (by this row at
@@ -304,6 +374,9 @@ pub fn build(app: &mut App, timestamps: bool) {
             .add_systems(Render, render_begin.before(RenderSystems::ExtractCommands))
             .add_systems(Render, (wait_begin.before(bevy::render::view::prepare_windows), wait_end.after(bevy::render::view::prepare_windows)).in_set(RenderSystems::PrepareViews))
             .add_systems(Render, render_end.after(RenderSystems::PostCleanup));
+        if PARTS {
+            render.add_systems(Render, (graph_begin.before(render_system), graph_end.after(render_system)).in_set(RenderSystems::Render));
+        }
     }
 }
 
@@ -402,11 +475,13 @@ fn gate_recorder(world: &mut World) {
 
 fn main_begin(clock: Res<SplitClock>, mut span: ResMut<MainSpan>) {
     span.0 = clock.0.stamp();
+    span.1 = span.0.and_then(|_| thread_cpu());
 }
 
 fn main_end(clock: Res<SplitClock>, mut span: ResMut<MainSpan>) {
     if let Some(s) = span.0.take() {
         clock.0.main.add(s.generation, s.at.elapsed());
+        add_cpu(&clock.0, Part::MainCpu, s.generation, span.1.take());
     }
 }
 
@@ -423,7 +498,27 @@ fn extract_end(clock: Res<SplitClock>, mut span: ResMut<ExtractSpan>) {
 }
 
 fn render_begin(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
-    *span = RenderSpan { began: clock.0.stamp(), wait_began: None };
+    let began = clock.0.stamp();
+    *span = RenderSpan { began, cpu: began.and_then(|_| thread_cpu()), ..default() };
+}
+
+/// Just before the frame's passes are recorded.
+fn graph_begin(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
+    if let Some(s) = span.began {
+        clock.0.parts[Part::Prepare as usize].add(s.generation, s.at.elapsed());
+        span.graph = Some((Instant::now(), render_waits()));
+    }
+}
+
+/// Just after the frame was presented.
+fn graph_end(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
+    if let (Some(s), Some((at, before))) = (span.began, span.graph.take()) {
+        clock.0.parts[Part::Graph as usize].add(s.generation, at.elapsed());
+        let now = render_waits();
+        for (i, part) in [Part::Finish, Part::Submit, Part::Present].into_iter().enumerate() {
+            clock.0.parts[part as usize].add(s.generation, Duration::from_nanos(now[i].saturating_sub(before[i])));
+        }
+    }
 }
 
 fn wait_begin(mut span: ResMut<RenderSpan>) {
@@ -441,6 +536,7 @@ fn wait_end(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
 fn render_end(clock: Res<SplitClock>, mut span: ResMut<RenderSpan>) {
     if let Some(s) = span.began.take() {
         clock.0.render.add(s.generation, s.at.elapsed());
+        add_cpu(&clock.0, Part::RenderCpu, s.generation, span.cpu);
     }
 }
 
@@ -545,6 +641,7 @@ impl SplitInputs<'_> {
             render_ms: m.render,
             wait_ms: m.render.and(m.wait),
             gpu_ms,
+            parts: self.clock.0.take_parts(),
         })
     }
 

@@ -305,6 +305,28 @@ pub struct Split {
     /// None without GPU timestamps (the device does not offer them, or the render
     /// diagnostics were not added at the start).
     pub gpu_ms: Option<f32>,
+    /// Where the two threads' time went; none where it is not measured (`super::split`).
+    pub parts: Option<Parts>,
+}
+
+/// A frame's processor time on the main and render threads, and the parts of the render
+/// thread's span, ms (`super::split`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Parts {
+    /// Processor time in the main schedule.
+    pub main_cpu: f32,
+    /// Processor time in the render schedule: what is missing from its span, it slept.
+    pub render_cpu: f32,
+    /// Before the passes are recorded.
+    pub prepare: f32,
+    /// Recording the passes.
+    pub record: f32,
+    /// Waiting for the command buffers to be finished.
+    pub finish: f32,
+    /// Handing them to the driver.
+    pub submit: f32,
+    /// Handing the picture to the window.
+    pub present: f32,
 }
 
 /// One row: its label, its value and whether it warns. The graph row (`graph`) has no
@@ -319,7 +341,7 @@ pub struct Row {
 
 /// The rows' labels, in the order they are shown (the graph row's is empty); the label
 /// column is as wide as the widest label shown.
-pub const LABELS: [&str; 10] = ["FPS", "", "SPLIT", "CPU", "GPU", "VRAM", "RAM", "LOADED", "UPSCALING", VERSION_LABEL];
+pub const LABELS: [&str; 12] = ["FPS", "", "SPLIT", "THREADS", "RENDER", "CPU", "GPU", "VRAM", "RAM", "LOADED", "UPSCALING", VERSION_LABEL];
 
 /// The version row's label: the project's short name, so a screenshot says whose build it
 /// is [design: #5092].
@@ -345,6 +367,8 @@ pub fn rows(r: &Readings, on: &Rows) -> Vec<Row> {
         (on.fps, Some(fps), false),
         (on.graph, Some(String::new()), false),
         (on.split, r.split.as_ref().map(split_text), false),
+        (on.split, r.split.and_then(|s| s.parts).map(|p| threads_text(&p)), false),
+        (on.split, r.split.and_then(|s| s.parts).map(|p| render_text(&p)), false),
         (on.cpu, Some(cpu_text(r.cpu, r.game_cores)), false),
         (on.gpu, Some(gpu_text(r.gpu, r.gpu_game)), false),
         (on.vram, vram, r.vram_warn),
@@ -403,6 +427,17 @@ pub fn split_text(s: &Split) -> String {
         out += &format!("  GPU {g:>4.1}");
     }
     out + " ms"
+}
+
+/// `main  9.1  render 18.2 ms of CPU`: under the split, on Android.
+pub fn threads_text(p: &Parts) -> String {
+    format!("main {:>4.1}  render {:>4.1} ms of CPU", p.main_cpu, p.render_cpu)
+}
+
+/// `prepare  6.1  record 10.2  finish  2.0  submit  3.0  present 18.0 ms`: the render thread's
+/// span in order.
+pub fn render_text(p: &Parts) -> String {
+    format!("prepare {:>4.1}  record {:>4.1}  finish {:>4.1}  submit {:>4.1}  present {:>4.1} ms", p.prepare, p.record, p.finish, p.submit, p.present)
 }
 
 /// ` 9 cells   2410 refs   12 actors   18240 entities`, padded as [`fps_text`].
@@ -797,7 +832,7 @@ mod tests {
 
     #[test]
     fn the_split_row_shows_each_time_it_has() {
-        let all = Split { main_ms: 5.54, extract_ms: 0.0, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38) };
+        let all = Split { main_ms: 5.54, extract_ms: 0.0, render_ms: Some(6.32), wait_ms: Some(4.04), gpu_ms: Some(2.38), parts: None };
         assert_eq!(split_text(&all), "main  5.5  render  6.3 (wait  4.0)  GPU  2.4 ms");
         let no_gpu = Split { gpu_ms: None, ..all };
         assert_eq!(split_text(&no_gpu), "main  5.5  render  6.3 (wait  4.0) ms");
@@ -805,10 +840,21 @@ mod tests {
         assert_eq!(split_text(&no_wait), "main  5.5  render  6.3  GPU  2.4 ms");
         let with_extract = Split { main_ms: 8.0, extract_ms: 6.04, ..all };
         assert_eq!(split_text(&with_extract), "main  8.0 (extract 6.0)  render  6.3 (wait  4.0)  GPU  2.4 ms");
-        let long_wait = Split { main_ms: 3.1, extract_ms: 0.0, render_ms: Some(16.6), wait_ms: Some(12.24), gpu_ms: Some(2.0) };
+        let long_wait = Split { main_ms: 3.1, extract_ms: 0.0, render_ms: Some(16.6), wait_ms: Some(12.24), gpu_ms: Some(2.0), parts: None };
         assert_eq!(split_text(&long_wait), "main  3.1  render 16.6 (wait 12.2)  GPU  2.0 ms", "with vsync the wait is most of render");
-        let slow = Split { main_ms: 31.0, extract_ms: 0.0, render_ms: None, wait_ms: None, gpu_ms: Some(12.0) };
+        let slow = Split { main_ms: 31.0, extract_ms: 0.0, render_ms: None, wait_ms: None, gpu_ms: Some(12.0), parts: None };
         assert_eq!(split_text(&slow), "main 31.0  GPU 12.0 ms");
+    }
+
+    #[test]
+    fn the_threads_and_render_rows_show_only_when_their_parts_are_read() {
+        let parts = Parts { main_cpu: 9.14, render_cpu: 18.2, prepare: 6.1, record: 10.2, finish: 2.0, submit: 3.0, present: 18.0 };
+        assert_eq!(threads_text(&parts), "main  9.1  render 18.2 ms of CPU");
+        assert_eq!(render_text(&parts), "prepare  6.1  record 10.2  finish  2.0  submit  3.0  present 18.0 ms");
+        let on = Rows { split: true, ..Rows::default() };
+        let labels = |parts| rows(&Readings { split: Some(Split { main_ms: 1.0, parts, ..Default::default() }), ..Default::default() }, &on).iter().map(|r| r.label).collect::<Vec<_>>();
+        assert!(labels(Some(parts)).windows(3).any(|w| w == ["SPLIT", "THREADS", "RENDER"]));
+        assert!(!labels(None).contains(&"RENDER"));
     }
 
     #[test]
@@ -893,7 +939,7 @@ mod tests {
             ram_share: Some(0.62),
             vram_warn: true,
             ram_warn: false,
-            split: Some(Split { main_ms: 9.8, extract_ms: 0.0, render_ms: Some(4.1), wait_ms: Some(1.5), gpu_ms: None }),
+            split: Some(Split { main_ms: 9.8, extract_ms: 0.0, render_ms: Some(4.1), wait_ms: Some(1.5), gpu_ms: None, parts: None }),
             loaded: Some(Loaded { cells: 9, refs: 2410, actors: 12, entities: 18_240, ring_refs: 0 }),
             upscale: Some(Upscale { effective: UpscalerChoice::Off, model: DlssModel::Default, drawn: None, window: Some(UVec2::new(1280, 720)) }),
         };

@@ -103,7 +103,9 @@ pub fn render_system(
         crate::view::screenshot::submit_screenshot_commands(world, screenshot_state, &mut encoder);
         crate::gpu_readback::submit_readback_commands(world, &mut encoder);
 
+        let started = std::time::Instant::now();
         render_queue.submit([encoder.finish()]);
+        SUBMIT_WAITS.add(core::time::Duration::ZERO, started.elapsed());
     }
 
     {
@@ -136,6 +138,35 @@ pub fn render_system(
 
     crate::view::screenshot::collect_screenshots(world);
 }
+
+/// NVForever (2026-12-24): time the render thread spent waiting for the frame's command
+/// buffers to be finished and in the frame's queue submission, since the start: a measuring aid
+/// (the frame split's RENDER row), beside [`crate::view::SWAPCHAIN_WAITS`].
+pub struct SubmitWaits {
+    finish_nanos: core::sync::atomic::AtomicU64,
+    submit_nanos: core::sync::atomic::AtomicU64,
+}
+
+impl SubmitWaits {
+    /// Adds one frame's times.
+    pub fn add(&self, finish: core::time::Duration, submit: core::time::Duration) {
+        use core::sync::atomic::Ordering::Relaxed;
+        self.finish_nanos.fetch_add(finish.as_nanos() as u64, Relaxed);
+        self.submit_nanos.fetch_add(submit.as_nanos() as u64, Relaxed);
+    }
+
+    /// (nanoseconds finishing, nanoseconds submitting) so far.
+    pub fn totals(&self) -> (u64, u64) {
+        use core::sync::atomic::Ordering::Relaxed;
+        (self.finish_nanos.load(Relaxed), self.submit_nanos.load(Relaxed))
+    }
+}
+
+/// See [`SubmitWaits`].
+pub static SUBMIT_WAITS: SubmitWaits = SubmitWaits {
+    finish_nanos: core::sync::atomic::AtomicU64::new(0),
+    submit_nanos: core::sync::atomic::AtomicU64::new(0),
+};
 
 wgpu_wrapper! {
     /// This queue is used to enqueue tasks for the GPU to execute asynchronously.
