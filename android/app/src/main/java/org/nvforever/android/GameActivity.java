@@ -256,6 +256,8 @@ public final class GameActivity extends NativeActivity {
         });
         return "";
     }
+    /** Called from JNI once the renderer is up: "1|driver" when it runs on the custom driver's loader, else "0|driver". */
+    public String driverInUse(String report) { AdrenoDriver.driverInUse(this, report); return ""; }
     public String engineStopped(String reason) {
         // An empty reason is the pause-menu exit. A reason is an error (a lost GPU device, GPU memory):
         // that must still count against a custom driver.

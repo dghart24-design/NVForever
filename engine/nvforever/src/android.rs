@@ -80,3 +80,18 @@ pub fn stopped(reason: &str) {
         eprintln!("Android activity exit failed: {error}");
     }
 }
+
+/// The Vulkan instance was made from the custom driver's loader (main.rs, `NVF_VK_GIPA`).
+pub static CUSTOM_DRIVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the launcher which driver the renderer ended up on, in the driver's own words. The custom
+/// loader can still have the system's driver behind it, so its name is what settles it.
+pub fn report_driver(info: Option<bevy::prelude::Res<bevy::render::renderer::RenderAdapterInfo>>) {
+    let Some(info) = info else { return };
+    let custom = CUSTOM_DRIVER.load(std::sync::atomic::Ordering::Relaxed);
+    let text = format!("{}|{} {}", u8::from(custom), info.driver, info.driver_info);
+    bevy::log::info!("Vulkan driver in use: {} {} (custom loader: {custom})", info.driver, info.driver_info);
+    if let Err(error) = activity_string("driverInUse", Some(&text)) {
+        bevy::log::warn!("could not report the Vulkan driver to the launcher: {error}");
+    }
+}

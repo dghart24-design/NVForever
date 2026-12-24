@@ -2559,11 +2559,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 .get_resource_or_init::<bevy::render::renderer::raw_vulkan_init::RawVulkanInitSettings>();
             unsafe {
                 settings.set_vulkan_get_instance_proc_addr(get_instance_proc_addr, |result| match result {
-                    Ok(()) => info!("custom Vulkan driver: instance made from it"),
+                    Ok(()) => {
+                        android::CUSTOM_DRIVER.store(true, std::sync::atomic::Ordering::Relaxed);
+                        info!("custom Vulkan driver: instance made from it");
+                    }
                     Err(why) => warn!("custom Vulkan driver failed ({why}); using the system driver"),
                 });
             }
             info!("custom Vulkan driver requested (NVF_VK_GIPA)");
+            app.add_systems(Startup, android::report_driver);
         }
     }
     // NVF_FIXED_FRAME_TIME_MS=<ms>: every frame moves the clocks on by that much, whatever the

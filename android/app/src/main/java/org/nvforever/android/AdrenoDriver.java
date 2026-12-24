@@ -166,7 +166,7 @@ public final class AdrenoDriver {
                 context.getApplicationInfo().nativeLibraryDir,
                 so,
                 dir.getAbsolutePath() + File.separator);
-            if (ok) writeStatus(context, "loaded (" + so + "); the engine confirms use in the game log");
+            if (ok) writeStatus(context, "opened (" + so + "); the game has not confirmed it yet");
             else { attemptMarker(context).delete(); writeStatus(context, "failed to load (" + so + "); using the system driver"); }
         } catch (Throwable t) {
             attemptMarker(context).delete();
@@ -198,6 +198,16 @@ public final class AdrenoDriver {
             catch (IOException e) { Log.w(TAG, "could not record the engine error", e); }
         }
         restoreClocks(context);
+    }
+
+    /** The engine's own report of the driver it renders with, shown in Settings. */
+    static void driverInUse(Context context, String report) {
+        if (report == null || report.length() < 2 || report.charAt(1) != '|') return;
+        String driver = report.substring(2).trim();
+        if (driver.isEmpty()) driver = "unnamed driver";
+        writeStatus(context, report.charAt(0) == '1'
+            ? "used last launch. The game reported this driver: " + driver
+            : "not used last launch. The game fell back to: " + driver);
     }
 
     private static boolean lastLaunchFailed(Context context) {
