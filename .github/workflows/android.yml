@@ -31,6 +31,31 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+      # First, so a missing or mistyped secret stops the run in seconds, not after the build.
+      - name: Restore the saved signing key
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NVF_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.NVF_ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::The repository secret NVF_ANDROID_$name is missing. Without the saved key this APK could not install over the last one without an uninstall, which deletes saves."
+              exit 1
+            fi
+          done
+          keystore="$RUNNER_TEMP/nvf-signing.p12"
+          if ! base64 --decode <<< "$KEYSTORE_BASE64" > "$keystore"; then
+            echo "::error::NVF_ANDROID_KEYSTORE_BASE64 is not the whole key file."
+            exit 1
+          fi
+          if ! keytool -exportcert -keystore "$keystore" -storepass:env KEYSTORE_PASSWORD -alias nvforever -file "$RUNNER_TEMP/nvf-signing.der" > /dev/null 2>&1; then
+            echo "::error::The two signing secrets do not open the key: one of them was not pasted whole, or they are swapped."
+            exit 1
+          fi
+          echo "NVF_ANDROID_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "NVF_ANDROID_SIGNER_SHA256=$(sha256sum "$RUNNER_TEMP/nvf-signing.der" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
@@ -108,18 +133,6 @@ jobs:
       - name: Skinning WESL, SPIR-V and matrix layout controls
         shell: bash
         run: cargo test --manifest-path tools/android/skinning-check/Cargo.toml --target-dir target-android-cpu --locked --jobs 6
-      - name: Restore the saved signing key
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          KEYSTORE_BASE64: ${{ secrets.NVF_ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [[ -z "$KEYSTORE_BASE64" ]]; then
-            echo "::warning::No saved signing key. This APK cannot install over one from another run without an uninstall, which deletes saves."
-            exit 0
-          fi
-          base64 --decode <<< "$KEYSTORE_BASE64" > "$RUNNER_TEMP/nvf-signing.p12"
-          echo "NVF_ANDROID_KEYSTORE=$RUNNER_TEMP/nvf-signing.p12" >> "$GITHUB_ENV"
       - name: Build the signed ARM64 test APK
         shell: bash
         env:
@@ -143,6 +156,11 @@ jobs:
           debug=android/app/build/outputs/apk/debug/app-debug.apk
           release=android/app/build/outputs/apk/release/app-release-unsigned.apk
           "$tools/apksigner" verify --verbose "$debug"
+          signer=$("$tools/apksigner" verify --print-certs "$debug")
+          if [[ -n "${NVF_ANDROID_SIGNER_SHA256:-}" && "$signer" != *"certificate SHA-256 digest: $NVF_ANDROID_SIGNER_SHA256"* ]]; then
+            echo "::error::The APK is not signed with the saved key."
+            exit 1
+          fi
           for apk in "$debug" "$release"; do
             manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
             grep -Eq '^[[:space:]]*A: (http://schemas\.android\.com/apk/res/)?android:usesCleartextTraffic\(0x010104ec\)=false[[:space:]]*$' <<< "$manifest"
