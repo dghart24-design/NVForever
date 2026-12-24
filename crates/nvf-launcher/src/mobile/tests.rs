@@ -1070,3 +1070,110 @@ fn sort_order_is_stable_groups_masters_and_drops_rules_that_conflict() {
     let once = sort_names(&[("C.esp", &["Gone.esm", "D.esp"]), ("D.esp", &[]), ("Bashed Patch, 0.esp", &[]), ("MergedPatch.esp", &[])]);
     assert_eq!(once, ["D.esp", "C.esp", "MergedPatch.esp", "Bashed Patch, 0.esp"]);
 }
+
+/// An installer with what the first Android chooser got wrong: a step shown by a flag, two
+/// recommended options in a pick-one group, a patch for a mod that may be missing, a nested
+/// condition, and paths whose case differs from the archive's.
+fn write_installer(root: &Path) {
+    for (file, text) in [
+        ("Base/Main.esp", "base"), ("low/Textures/Hat.dds", "low"), ("high/textures/hat.dds", "high"),
+        ("extra/Extra.esp", "extra"), ("patch/Patch.esp", "patch"), ("both/Both.esp", "both"),
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fs::create_dir_all(root.join("fomod")).unwrap();
+    fs::write(root.join("fomod/ModuleConfig.xml"), r#"<config><moduleName>Hats</moduleName>
+      <requiredInstallFiles><file source="base\main.esp" destination="Main.esp"/><file source="gone.txt"/></requiredInstallFiles>
+      <installSteps order="Explicit">
+        <installStep name="Size"><optionalFileGroups order="Explicit">
+          <group name="Textures" type="SelectExactlyOne"><plugins order="Explicit">
+            <plugin name="Low"><description>Small files</description><files><folder source="low"/></files>
+              <typeDescriptor><type name="Recommended"/></typeDescriptor></plugin>
+            <plugin name="High"><files><folder source="low" priority="0"/><folder source="HIGH" priority="1"/></files>
+              <conditionFlags><flag name="big">on</flag></conditionFlags>
+              <typeDescriptor><type name="Recommended"/></typeDescriptor></plugin>
+          </plugins></group>
+          <group name="Patches" type="SelectAny"><plugins>
+            <plugin name="Other mod patch"><files><folder source="patch"/></files><typeDescriptor><dependencyType>
+              <defaultType name="NotUsable"/><patterns><pattern><dependencies><fileDependency file="Other.esp" state="Active"/></dependencies>
+              <type name="Recommended"/></pattern></patterns></dependencyType></typeDescriptor></plugin>
+          </plugins></group>
+        </optionalFileGroups></installStep>
+        <installStep name="Big extras"><visible><flagDependency flag="big" value="on"/></visible><optionalFileGroups>
+          <group name="Extras" type="SelectAny"><plugins><plugin name="Extra"><files><folder source="extra"/></files>
+            <conditionFlags><flag name="extra">on</flag></conditionFlags>
+            <typeDescriptor><type name="Optional"/></typeDescriptor></plugin></plugins></group>
+        </optionalFileGroups></installStep>
+      </installSteps>
+      <conditionalFileInstalls><patterns><pattern>
+        <dependencies operator="And"><flagDependency flag="big" value="on"/><dependencies operator="Or">
+          <flagDependency flag="extra" value="on"/><flagDependency flag="never" value="on"/></dependencies></dependencies>
+        <files><folder source="both"/></files></pattern></patterns></conditionalFileInstalls></config>"#).unwrap();
+}
+
+#[test]
+fn an_installer_shows_its_steps_and_installs_only_what_is_chosen() {
+    let fixture = Fixture::new();
+    fixture.select(&fixture.copy());
+    let src = fixture.0.join("unpacked");
+    write_installer(&src);
+    let open = || fixture.call(json!({"action": "stage_mod", "path": src, "name": "Hats"}))["data"].clone();
+    let pick = |step, group, option: Value, on| fixture.call(json!({"action": "pick_staged", "step": step, "group": group, "option": option, "on": on}));
+    let install = |existing: Value| fixture.call(json!({"action": "install_staged", "name": "Hats", "existing": existing}));
+    let hats = fixture.home().join("mods/Hats");
+
+    let view = open();
+    assert_eq!(view["title"], "Hats");
+    assert_eq!(view["steps"].as_array().unwrap().len(), 1, "the step behind a flag is hidden");
+    let options = &view["steps"][0]["groups"][0]["options"];
+    assert_eq!((&options[0]["on"], &options[1]["on"]), (&json!(true), &json!(false)), "one of the two recommended");
+    assert_eq!(options[0]["description"], "Small files");
+    let patch = &view["steps"][0]["groups"][1]["options"][0];
+    assert_eq!((&patch["kind"], &patch["on"], &patch["locked"]), (&json!("not usable"), &json!(false), &json!(true)));
+
+    let view = pick(0, 0, json!(1), true)["data"].clone();
+    assert_eq!(view["steps"][1]["name"], "Big extras");
+    assert_eq!(view["steps"][0]["groups"][0]["options"][0]["on"], false);
+    assert_eq!(pick(1, 0, json!(0), true)["data"]["steps"][1]["groups"][0]["options"][0]["on"], true);
+    assert!(pick(1, 0, json!(9), true)["error"].is_string());
+
+    let reply = install(Value::Null)["data"].clone();
+    assert_eq!(reply["installed"], "Hats");
+    assert_eq!(reply["skipped"], json!(["gone.txt"]));
+    let mut files = Vec::new();
+    list_files(&hats, &hats, &mut files);
+    files.retain(|f| f.ends_with(".esp") || f.to_ascii_lowercase().ends_with(".dds"));
+    files.sort();
+    assert_eq!(files, ["Both.esp", "Extra.esp", "Main.esp", "Textures/Hat.dds"], "the two spellings are one file");
+    assert_eq!(fs::read_to_string(hats.join("Textures/Hat.dds")).unwrap(), "high");
+    assert!(!fixture.home().join(".fomod-chosen").exists());
+    assert_eq!(install(Value::Null)["data"]["exists"], "Hats");
+    assert!(install(json!("replace"))["error"].as_str().unwrap().contains("no longer open"));
+
+    // Installed again with the defaults: asked first, then replaced, and the old extras are gone.
+    open();
+    assert_eq!(install(Value::Null)["data"]["exists"], "Hats");
+    assert!(hats.join("Extra.esp").is_file());
+    assert_eq!(install(json!("replace"))["data"]["installed"], "Hats");
+    assert!(!hats.join("Extra.esp").exists() && !hats.join("Both.esp").exists());
+}
+
+#[test]
+fn an_installer_offers_a_patch_once_its_mod_is_on() {
+    let fixture = Fixture::new();
+    fixture.select(&fixture.copy());
+    let other = fixture.0.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("Other.esp"), "TES4").unwrap();
+    fixture.call(json!({"action": "install_extracted", "path": other, "name": "Other"}));
+    let src = fixture.0.join("unpacked");
+    write_installer(&src);
+    let view = fixture.call(json!({"action": "stage_mod", "path": src, "name": "Hats"}))["data"].clone();
+    let patch = &view["steps"][0]["groups"][1]["options"][0];
+    assert_eq!((&patch["kind"], &patch["on"]), (&json!("recommended"), &json!(true)));
+    fixture.call(json!({"action": "discard_staged"}));
+    assert!(fixture.call(json!({"action": "install_staged", "name": "Hats", "existing": null}))["error"].is_string());
+    assert!(fixture.call(json!({"action": "stage_mod", "path": other, "name": "Other"}))["data"].is_null());
+}

@@ -5,7 +5,7 @@ use fnv_install::{ini_get, ini_set, plugins, EngineHome, GameInstall};
 use nvf_settings_layout::menu;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use nvf_settings_layout::MOBILE_TAB;
@@ -22,14 +22,15 @@ enum Request {
     SaveSettings { edits: BTreeMap<String, String> },
     Mods,
     Plugin { name: String, change: PluginChange },
-    StageMod { path: PathBuf },
+    StageMod { path: PathBuf, name: String },
+    PickStaged { step: usize, group: usize, option: Option<usize>, on: bool },
     InstallExtracted { path: PathBuf, name: String, existing: Option<Existing> },
     ImportMod { path: PathBuf, name: Option<String>, replace: Option<bool> },
     UninstallMod { name: String },
     ToggleMod { name: String },
     MoveMod { name: String, up: bool },
     ModFolder { name: String, change: PluginChange },
-    InstallStaged { choices: Option<String> },
+    InstallStaged { name: String, existing: Option<Existing> },
     DiscardStaged,
     SortPlugins,
     SetSetting { key: String, value: String },
@@ -171,7 +172,8 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
-        Request::StageMod { path } => stage_mod(home, &path),
+        Request::StageMod { path, name } => staged::open(home, &ini, &path, &name),
+        Request::PickStaged { step, group, option, on } => staged::pick(home, step, group, option, on),
         Request::InstallExtracted { path, name, existing } => install_extracted(home, &ini, &path, &name, existing),
         Request::ImportMod { path, name, replace } => {
             let game = launch::game_from_ini(&ini);
@@ -224,8 +226,8 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             }
             Ok(Value::Null)
         }
-        Request::InstallStaged { choices } => install_staged(home, choices.as_deref()),
-        Request::DiscardStaged => { discard_staged(); Ok(Value::Null) }
+        Request::InstallStaged { name, existing } => staged::install(home, &ini, &name, existing),
+        Request::DiscardStaged => { staged::discard(home); Ok(Value::Null) }
         Request::SortPlugins => sort_plugins_action(home),
         Request::SetSetting { key, value } => set_setting(home, &key, &value),
         Request::SaveStart { fields } => {
@@ -612,20 +614,9 @@ fn control(row: &catalog::Row, value: &str, home: &Path) -> Value {
 
 mod mods;
 mod sort;
+mod staged;
 #[cfg(test)]
 mod tests;
-
-
-// FOMod staging is currently desktop-only (eframe/zip/tar). Mobile returns a clear message.
-fn stage_mod(_home: &EngineHome, _path: &Path) -> Result<Value, String> {
-    Err("Mod archive staging is not yet available in the mobile build. Full FOMod support requires a mobile-friendly extractor.".into())
-}
-
-fn install_staged(_home: &EngineHome, _choices: Option<&str>) -> Result<Value, String> {
-    Err("No mod is staged.".into())
-}
-
-fn discard_staged() {}
 
 fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
     let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default())
@@ -661,6 +652,17 @@ fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
 #[serde(rename_all = "snake_case")]
 enum Existing { Replace, KeepBoth }
 
+/// The folder name a mod picked as `name` is installed under.
+fn install_name(name: &str) -> String {
+    let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
+    let clean = clean.trim();
+    if clean.is_empty() { "Imported Mod".to_string() } else { clean.to_string() }
+}
+
+fn installed_folders(home: &EngineHome) -> Vec<String> {
+    std::fs::read_dir(home.mods()).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect()
+}
+
 /// Installs an extracted mod through [`mods::import_mod`], so a failure part-way puts the previous
 /// copy and both lists back. Without `existing`, a mod of the same name is left alone and the reply
 /// is `{"exists": name}` for the launcher to ask about.
@@ -668,11 +670,8 @@ fn install_extracted(home: &EngineHome, ini: &str, src: &Path, name: &str, exist
     if !src.is_dir() {
         return Err("Extracted path is not a directory.".into());
     }
-    let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
-    let clean = clean.trim();
-    let mut target = if clean.is_empty() { "Imported Mod".to_string() } else { clean.to_string() };
-    let installed: Vec<String> = std::fs::read_dir(home.mods()).into_iter().flatten().flatten()
-        .filter_map(|e| e.file_name().into_string().ok()).collect();
+    let mut target = install_name(name);
+    let installed = installed_folders(home);
     let taken = |name: &str| installed.iter().find(|n| n.eq_ignore_ascii_case(name));
     if let Some(found) = taken(&target) {
         match existing {

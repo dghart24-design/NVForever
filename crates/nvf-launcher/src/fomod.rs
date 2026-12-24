@@ -16,6 +16,7 @@
 //! the later file in the plan's order. The schema leaves that open, and the note
 //! above says the format is "fuzzy" on priorities.
 
+#[cfg(feature = "desktop")]
 use eframe::egui::{self, Align2, RichText, ScrollArea};
 pub use crate::mod_archive::clean_name;
 use crate::mod_archive::{
@@ -27,6 +28,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[cfg(any(feature = "mobile", test))]
+pub mod touch;
 
 /// How far an install running off the UI thread is, and its Stop button (#5396). The thread
 /// that unpacks or copies sets one with [`with_progress`]; the code below adds to it and checks
@@ -755,7 +759,7 @@ pub fn plan_loose_files(plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
     'items: for item in &plan.items {
         let Ok(rel) = rel_path(&item.source) else { continue };
-        let src = plan.root.join(&rel);
+        let src = ci_path(&plan.root, &rel);
         if item.folder {
             let mut stack = vec![(src, String::new())];
             while let Some((dir, prefix)) = stack.pop() {
@@ -1095,6 +1099,7 @@ fn group_label(kind: GroupKind) -> &'static str {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub fn draw(ctx: &egui::Context, w: &mut Wizard) -> Option<Decision> {
     w.normalize();
     let visible = w.visible_steps();
@@ -1217,6 +1222,7 @@ pub fn draw(ctx: &egui::Context, w: &mut Wizard) -> Option<Decision> {
     decision
 }
 
+#[cfg(feature = "desktop")]
 fn option_body(ui: &mut egui::Ui, plug: &Plug) {
     if !plug.description.is_empty() {
         ui.label(RichText::new(&plug.description).small().color(ui.visuals().weak_text_color()));
@@ -1362,6 +1368,11 @@ fn image_fits(path: &Path, left: &mut u64) -> bool {
     if meta.len() > IMAGE_MAX_BYTES {
         return false;
     }
+    // Android reads the picture's header and scales it down itself, one picture at a time
+    // (`FomodScreen.java`), so only the file's size counts there.
+    #[cfg(not(feature = "desktop"))]
+    let (w, h) = (0, 0);
+    #[cfg(feature = "desktop")]
     let Ok((w, h)) = image::image_dimensions(path) else { return false };
     if w > IMAGE_MAX_SIDE || h > IMAGE_MAX_SIDE {
         return false;
@@ -1401,6 +1412,7 @@ impl Wizard {
         }
     }
 
+    #[cfg(feature = "desktop")]
     /// Let the window free the installer's decoded pictures; call when the installer closes.
     pub fn forget_images(&self, ctx: &egui::Context) {
         let plugs = self.steps.iter().flat_map(|s| &s.groups).flat_map(|g| &g.plugins);
@@ -1580,7 +1592,7 @@ fn copy_items(root: &Path, dest: &Path, items: &[Item]) -> Result<(), String> {
     let mut left = tree_size(root).saturating_mul(COPY_MAX_RATIO).max(COPY_MIN_BYTES);
     for item in items {
         let rel = rel_path(&item.source)?;
-        let src = root.join(&rel);
+        let src = ci_path(root, &rel);
         if !src.exists() {
             return Err(format!("The installer asked for {}, and that is not in the archive.", item.source));
         }
@@ -1589,7 +1601,7 @@ fn copy_items(root: &Path, dest: &Path, items: &[Item]) -> Result<(), String> {
             let into = if item.destination.trim().is_empty() {
                 dest.to_path_buf()
             } else {
-                let rel = rel_path(&item.destination)?;
+                let rel = ci_rel(dest, &rel_path(&item.destination)?);
                 // `copy_children` charges `into` itself.
                 charge_new_folders(dest.join(&rel).parent().unwrap_or(dest), &mut left)?;
                 let into = place_in(dest, &rel)?;
@@ -1604,6 +1616,7 @@ fn copy_items(root: &Path, dest: &Path, items: &[Item]) -> Result<(), String> {
             } else {
                 rel_path(&item.destination)?
             };
+            let rel = ci_rel(dest, &rel);
             charge_new_folders(dest.join(&rel).parent().unwrap_or(dest), &mut left)?;
             let to = place_in(dest, &rel)?;
             copy_counted(&src, &to, &mut left)?;
@@ -1673,7 +1686,7 @@ fn raw_size(root: &Path) -> u64 {
 
 /// The bytes a plan's items name (an item named twice counts twice): the copy step's total.
 fn plan_size(plan: &Plan) -> u64 {
-    plan.items.iter().filter_map(|item| rel_path(&item.source).ok()).map(|rel| raw_size(&plan.root.join(rel))).fold(0, u64::saturating_add)
+    plan.items.iter().filter_map(|item| rel_path(&item.source).ok()).map(|rel| raw_size(&ci_path(&plan.root, &rel))).fold(0, u64::saturating_add)
 }
 
 fn copy_tree(src: &Path, dest: &Path) -> Result<(), String> {
@@ -1688,6 +1701,9 @@ fn copy_children(src: &Path, dest: &Path, left: &mut u64) -> Result<(), String> 
     let mut stack = vec![(src.to_path_buf(), dest.to_path_buf())];
     while let Some((from, into)) = stack.pop() {
         charge(left, ENTRY_COST)?;
+        // The names already there, so a file of another item is replaced whatever its case.
+        let there: HashMap<String, std::ffi::OsString> =
+            std::fs::read_dir(&into).into_iter().flatten().flatten().map(|e| (e.file_name().to_string_lossy().to_lowercase(), e.file_name())).collect();
         std::fs::create_dir_all(&into).map_err(|e| format!("{}: {e}", into.display()))?;
         for entry in std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
             let path = entry.path();
@@ -1699,7 +1715,7 @@ fn copy_children(src: &Path, dest: &Path, left: &mut u64) -> Result<(), String> 
             if matches!(lower.as_str(), "fomod" | "__macosx" | "meta") {
                 continue;
             }
-            let to = into.join(&name);
+            let to = into.join(there.get(&name.to_string_lossy().to_lowercase()).unwrap_or(&name));
             if path.is_dir() {
                 stack.push((path, to));
             } else if path.is_file() {
@@ -1740,8 +1756,24 @@ fn find_config(dir: &Path) -> Option<PathBuf> {
 }
 
 fn resolve_rel(root: &Path, raw: &str) -> Option<PathBuf> {
-    let path = root.join(rel_path(raw).ok()?);
+    let path = ci_path(root, &rel_path(raw).ok()?);
     path.is_file().then_some(path)
+}
+
+/// `rel` with each part spelled as `dir` already has it. Installers are written on Windows, where
+/// `Textures\A.dds` and `textures/a.dds` are one file; Linux and Android keep them apart.
+fn ci_rel(dir: &Path, rel: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in rel {
+        let here = dir.join(&out);
+        let found = if here.join(part).exists() { None } else { part.to_str().and_then(|p| ci_child(&here, p)) };
+        out.push(found.as_deref().and_then(Path::file_name).unwrap_or(part));
+    }
+    out
+}
+
+fn ci_path(root: &Path, rel: &Path) -> PathBuf {
+    root.join(ci_rel(root, rel))
 }
 
 fn bounded(root: &Path, path: &Path) -> Result<(), String> {
@@ -3623,6 +3655,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn installer_pictures_too_large_to_draw_or_too_many_to_hold_are_not_shown() {
         let t = std::env::temp_dir().join(format!("nvf-fomod-pictures-{}", std::process::id()));
@@ -3740,6 +3773,7 @@ mod tests {
 
     /// LOSSYSTR-001: the window loads a picture from the exact path that was checked, never
     /// from an escaped name another file in the mod could carry.
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_picture_is_loaded_from_the_path_that_was_checked() {
         let t = std::env::temp_dir().join(format!("nvf-fomod-picture-uri-{}", std::process::id()));

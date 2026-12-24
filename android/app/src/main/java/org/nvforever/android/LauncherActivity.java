@@ -79,7 +79,7 @@ public final class LauncherActivity extends Activity {
         } catch (Exception e) { if (launcher != null) launcher.message("Could not open file picker: " + e.getMessage()); }
     }
 
-    private void working(boolean value, String message) {
+    void working(boolean value, String message) {
         busy = value;
         if (!isDestroyed()) launcher.refresh(value, runningGame(), message);
     }
@@ -174,88 +174,11 @@ public final class LauncherActivity extends Activity {
                     final String finalName = displayName;
                     final String finalPath = extractRoot.getAbsolutePath();
                     final int fileCount = countFiles(extractRoot);
-                    final File fomodBase = fomodXml == null ? extractRoot : fomodXml.getParentFile().getParentFile();
                     if (fomodXml != null) {
-                        try {
-                            java.util.List<FomodChooser.Step> steps = FomodChooser.parse(fomodXml);
-                            runOnUiThread(() -> {
-                                working(false, null);
-                                launcher.message("FOMod found. Opening options…");
-                                FomodChooser.show(LauncherActivity.this, steps, chosen -> {
-                                    File filtered = new File(getCacheDir(), "fomod-selected-" + System.currentTimeMillis());
-                                    filtered.mkdirs();
-                                    try {
-                                        for (String entry : requiredFor(fomodXml)) {
-                                            String[] parts = entry.split("\\|", 2);
-                                            copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
-                                        }
-                                        // Collect flags from selected plugins and apply conditionalFileInstalls
-                                        java.util.Map<String, String> flags = new java.util.HashMap<>();
-                                        for (FomodChooser.Plugin pl : chosen) flags.putAll(pl.flags);
-                                        try {
-                                            for (String entry : FomodChooser.conditionalFiles(fomodXml, flags)) {
-                                                String[] parts = entry.split("\\|", 2);
-                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
-                                            }
-                                        } catch (Exception ignored) {}
-                                        pullRootPlugins(fomodBase, filtered, FomodChooser.referencedNames(fomodXml));
-                                        for (FomodChooser.Plugin pl : chosen) {
-                                            for (String entry : pl.files) {
-                                                String[] parts = entry.split("\\|", 2);
-                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
-                                            }
-                                            for (String entry : pl.folders) {
-                                                String[] parts = entry.split("\\|", 2);
-                                                copyRelative(fomodBase, filtered, parts[0], parts.length > 1 ? parts[1] : parts[0]);
-                                            }
-                                        }
-                                        int selectedCount = countFiles(filtered);
-                                        if (selectedCount == 0 && !copyUsableContent(fomodBase, filtered)) {
-                                            launcher.message("Nothing was installed: the options you picked list no files, and this FOMOD has no plain Data folder to fall back on. Its installer may need conditions this launcher cannot evaluate.");
-                                            deleteRecursive(filtered);
-                                            deleteRecursive(extractRoot);
-                                            return;
-                                        }
-                                        selectedCount = countFiles(filtered);
-                                        final int finalCount = selectedCount;
-                                        if (finalCount < 3) {
-                                            new android.app.AlertDialog.Builder(LauncherActivity.this)
-                                                .setTitle("FOMod produced few files")
-                                                .setMessage("The selected options only produced " + finalCount + " files. Install all usable content from the archive instead? (Recommended for most FOMods that do not list every file.)")
-                                                .setPositiveButton("Install all usable", (d, w) -> {
-                                                    try { copyUsableContent(fomodBase, filtered); } catch (Exception ignored) {}
-                                                    launcher.message("Installing usable content (" + countFiles(filtered) + " files).");
-                                                    launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
-                                                        deleteRecursive(filtered);
-                                                        deleteRecursive(extractRoot);
-                                                    });
-                                                })
-                                                .setNegativeButton("Install only selected", (d, w) -> {
-                                                    launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + finalCount + " files).");
-                                                    launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
-                                                        deleteRecursive(filtered);
-                                                        deleteRecursive(extractRoot);
-                                                    });
-                                                })
-                                                .show();
-                                            return;
-                                        }
-                                        launcher.message("Installing selected FOMod options (" + chosen.size() + ", " + selectedCount + " files).");
-                                        launcher.installExtracted(filtered.getAbsolutePath(), finalName, () -> {
-                                            deleteRecursive(filtered);
-                                            deleteRecursive(extractRoot);
-                                        });
-                                    } catch (Exception ex) {
-                                        launcher.message("FOMod install failed: " + ex.getMessage());
-                                        deleteRecursive(filtered);
-                                        deleteRecursive(extractRoot);
-                                    }
-                                });
-                            });
-                            return;
-                        } catch (Exception ex) {
-                            runOnUiThread(() -> launcher.message("FOMod parse failed: " + ex.getMessage() + ". Installing all."));
-                        }
+                        // The folder that holds "fomod" is what the installer's paths start from.
+                        String base = fomodXml.getParentFile().getParentFile().getAbsolutePath();
+                        launcher.openInstaller(base, finalName, () -> deleteRecursive(extractRoot));
+                        return;
                     }
                     runOnUiThread(() -> {
                         working(false, null);
@@ -463,10 +386,6 @@ public final class LauncherActivity extends Activity {
         }
     }
 
-    private static java.util.List<String> requiredFor(File xml) {
-        try { return FomodChooser.requiredFiles(xml); } catch (Exception e) { return new java.util.ArrayList<>(); }
-    }
-
     /** Removes extraction leftovers from earlier runs that were cancelled or killed. */
     private void clearStaleModCache() {
         File[] kids = getCacheDir().listFiles();
@@ -493,52 +412,6 @@ public final class LauncherActivity extends Activity {
         name = name.replaceAll("[^A-Za-z0-9 _.-]", "").replaceAll("^[. ]+|[. ]+$", "");
         if (name.length() > 80) name = name.substring(0, 80).trim();
         return name.isEmpty() ? "Imported Mod" : name;
-    }
-
-    /** Resolves a FOMOD path inside {@code root} ignoring case and separator style; null when absent. */
-    private static File resolveCaseInsensitive(File root, String rel) {
-        File cur = root;
-        for (String part : rel.replace('\\', '/').split("/")) {
-            if (part.isEmpty() || part.equals(".")) continue;
-            File next = new File(cur, part);
-            if (!next.exists()) {
-                File[] kids = cur.listFiles();
-                next = null;
-                if (kids != null) for (File k : kids) if (k.getName().equalsIgnoreCase(part)) { next = k; break; }
-                if (next == null) return null;
-            }
-            cur = next;
-        }
-        return cur;
-    }
-
-    private void copyRelative(File srcRoot, File destRoot, String srcRel, String destRel) throws java.io.IOException {
-        String s = ArchiveExtractor.cleanName(srcRel);
-        if (s == null || destRel == null) return;
-        String d = destRel.replace('\\', '/');
-        while (d.startsWith("/")) d = d.substring(1);
-        if (d.equals(".") || d.equals("./")) d = "";
-        if (!d.isEmpty() && ArchiveExtractor.cleanName(d) == null) return;
-        File src = resolveCaseInsensitive(srcRoot, s);
-        if (src == null) return;
-        if (src.isDirectory()) {
-            copyDir(src, d.isEmpty() ? destRoot : new File(destRoot, d));
-        } else {
-            // A destination that is empty or ends in "/" names a folder: keep the source file name.
-            File dest = d.isEmpty() || d.endsWith("/") ? new File(new File(destRoot, d), src.getName()) : new File(destRoot, d);
-            dest.getParentFile().mkdirs();
-            java.nio.file.Files.copy(src.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-    private void copyDir(File src, File dest) throws java.io.IOException {
-        dest.mkdirs();
-        File[] kids = src.listFiles();
-        if (kids == null) return;
-        for (File k : kids) {
-            File to = new File(dest, k.getName());
-            if (k.isDirectory()) copyDir(k, to);
-            else java.nio.file.Files.copy(k.toPath(), to.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        }
     }
 
     void deleteRecursive(File f) {
@@ -583,19 +456,6 @@ public final class LauncherActivity extends Activity {
     }
 
 
-    private boolean hasPluginFile(File dir) {
-        File[] kids = dir.listFiles();
-        if (kids == null) return false;
-        for (File k : kids) {
-            if (k.isFile()) {
-                String n = k.getName().toLowerCase();
-                if (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) return true;
-            } else if (k.isDirectory() && hasPluginFile(k)) return true;
-        }
-        return false;
-    }
-
-
     private File findXmlRecursive(File dir, String nameLower) {
         File[] kids = dir.listFiles();
         if (kids == null) return null;
@@ -609,55 +469,5 @@ public final class LauncherActivity extends Activity {
             }
         }
         return null;
-    }
-
-    /** Folder names a Data root can hold; used to tell a real Data layout from a FOMOD's option folders. */
-    private static final java.util.Set<String> DATA_NAMES = new java.util.HashSet<>(java.util.Arrays.asList(
-        "meshes", "textures", "sound", "music", "video", "shaders", "scripts", "menus", "interface", "lodsettings",
-        "nvse", "fose", "obse", "config", "strings", "facegen", "grass", "trees", "seq", "ini", "calientetools"));
-
-    private static boolean looksLikeData(File dir) {
-        File[] kids = dir.listFiles();
-        if (kids == null) return false;
-        for (File k : kids) {
-            String n = k.getName().toLowerCase();
-            if (k.isDirectory() && DATA_NAMES.contains(n)) return true;
-            if (k.isFile() && (n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl") || n.endsWith(".bsa"))) return true;
-        }
-        return false;
-    }
-
-    /**
-     * Fallback when a FOMOD's choices produced nothing: copies the archive's Data layout, but only when it
-     * has one. A FOMOD's option folders are never copied wholesale (that would install every option).
-     * Returns false when there was nothing safe to copy.
-     */
-    private boolean copyUsableContent(File srcRoot, File destRoot) {
-        File data = new File(srcRoot, "Data");
-        File from = data.isDirectory() ? data : (looksLikeData(srcRoot) ? srcRoot : null);
-        if (from == null) return false;
-        File[] kids = from.listFiles();
-        if (kids == null) return false;
-        for (File k : kids) {
-            String n = k.getName().toLowerCase();
-            if (n.equals("fomod") || n.equals("meta") || n.startsWith(".")) continue;
-            try { copyRelative(from, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
-        }
-        return true;
-    }
-
-    /** Copies root-level plugins the installer XML never mentions (the ones it would otherwise forget). */
-    private void pullRootPlugins(File srcRoot, File destRoot, java.util.Set<String> referenced) {
-        File[] kids = srcRoot.listFiles();
-        if (kids == null) return;
-        for (File k : kids) {
-            if (!k.isFile()) continue;
-            String n = k.getName().toLowerCase();
-            // A plugin the installer names (e.g. "Mod - Lite.esp" vs "Mod - Full.esp") is the installer's to
-            // place, only when its option is picked; copying it here would switch every variant on.
-            if ((n.endsWith(".esp") || n.endsWith(".esm") || n.endsWith(".esl")) && !referenced.contains(n)) {
-                try { copyRelative(srcRoot, destRoot, k.getName(), k.getName()); } catch (Exception ignored) {}
-            }
-        }
     }
 }

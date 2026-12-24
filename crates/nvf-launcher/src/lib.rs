@@ -13,7 +13,9 @@ pub mod display;
 mod custom_theme;
 #[cfg(feature = "desktop")]
 mod dlss;
-#[cfg(feature = "desktop")]
+// Android has its own unpacking, copying into place and screen, so parts of this are unused there.
+#[cfg(any(feature = "desktop", feature = "mobile"))]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod fomod;
 #[cfg(feature = "desktop")]
 mod fonts;

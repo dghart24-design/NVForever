@@ -140,3 +140,13 @@ sources leave a rule open, the launcher's choice is tagged `[design]`.
   order is kept: the required files (`requiredInstallFiles`), then the chosen options' files in
   step, group and option order, then the conditional installs in pattern order; within one list,
   the order of the file [`Wizard::plan`, `copy_items`].
+
+## Letter case, and the Android launcher
+
+- Installers are written on Windows, where `Textures\A.dds` and `textures/a.dds` are one file.
+  A `source` is found whatever its case, and a file whose destination differs only by case from
+  one already copied replaces it [design; `ci_rel`, `copy_children`].
+- The Android launcher uses the same wizard: `crates/nvf-launcher/src/fomod/touch.rs` gives the
+  steps as JSON and `FomodScreen.java` draws them. Unlike the desktop, a file the installer lists
+  but the archive lacks is left out and named after the install, instead of ending it
+  [design; `copy_chosen`].

@@ -73,7 +73,7 @@ final class MobileLauncher {
     private final AtomicBoolean updateCancel = new AtomicBoolean(false);
     private volatile HttpsURLConnection activeDownload;
     private int newsEpoch;
-    private final int bg, panel, card, button, gold, onGold, text, weak;
+    final int bg, panel, card, button, gold, onGold, text, weak;
     private final Runnable tick = this::updateCountdown;
     private final Runnable checkGameExit = this::watchGameExit;
 
@@ -156,11 +156,11 @@ final class MobileLauncher {
     }
 
     private static int color(JSONObject colors, String key) throws JSONException { return (int) colors.getLong(key); }
-    private int dp(float dp) { return Math.round(dp * activity.getResources().getDisplayMetrics().density); }
-    private void space(View view, int x, int y) { view.setPadding(dp(x), dp(y), dp(x), dp(y)); }
-    private LinearLayout column() { LinearLayout v = new LinearLayout(activity); v.setOrientation(LinearLayout.VERTICAL); return v; }
-    private LinearLayout row() { return new LinearLayout(activity); }
-    private TextView label(String value, int size, int color) {
+    int dp(float dp) { return Math.round(dp * activity.getResources().getDisplayMetrics().density); }
+    void space(View view, int x, int y) { view.setPadding(dp(x), dp(y), dp(x), dp(y)); }
+    LinearLayout column() { LinearLayout v = new LinearLayout(activity); v.setOrientation(LinearLayout.VERTICAL); return v; }
+    LinearLayout row() { return new LinearLayout(activity); }
+    TextView label(String value, int size, int color) {
         TextView v = new TextView(activity);
         v.setText(value); v.setTextSize(size); v.setTextColor(color); v.setLineSpacing(dp(2), 1f);
         return v;
@@ -170,7 +170,7 @@ final class MobileLauncher {
         view.setHorizontalScrollBarEnabled(false); view.setBackgroundColor(panel); view.addView(bar);
         return view;
     }
-    private Button tap(String value, boolean primary, boolean enabled, Runnable click) {
+    Button tap(String value, boolean primary, boolean enabled, Runnable click) {
         Button view = new Button(activity);
         view.setAllCaps(false); view.setText(value); view.setTextSize(15);
         view.setMinimumHeight(dp(48)); view.setMinHeight(dp(48)); view.setMinimumWidth(dp(48)); space(view, 12, 4);
@@ -180,11 +180,11 @@ final class MobileLauncher {
         view.setEnabled(enabled); view.setOnClickListener(v -> click.run());
         return view;
     }
-    private void add(LinearLayout parent, View view) {
+    void add(LinearLayout parent, View view) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(8); parent.addView(view, lp);
     }
-    private void addBar(LinearLayout bar, View view, boolean evenly) {
+    void addBar(LinearLayout bar, View view, boolean evenly) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(evenly ? 0 : -2, -2, evenly ? 1 : 0);
         lp.setMargins(dp(4), dp(2), dp(4), dp(2)); bar.addView(view, lp);
     }
@@ -196,43 +196,88 @@ final class MobileLauncher {
         return box;
     }
 
-    /** Called by LauncherActivity after a mod archive has been extracted to a local path. */
-    void installExtracted(String path, String name, Runnable done) { installExtracted(path, name, null, done); }
+    /** Asks Rust to install and returns its reply; {@code existing} is what to do with a mod of the same name. */
+    private interface Install { JSONObject run(Object existing) throws IOException, JSONException; }
 
-    /** The mod is already installed: nothing has changed yet, and the extracted files are still there. */
-    private void askAboutExisting(String path, String name, String installed, Runnable done) {
-        Runnable cancel = () -> { message("Install cancelled."); if (done != null) new Thread(done, "nvf-mod-cleanup").start(); };
-        new AlertDialog.Builder(activity).setTitle(installed + " is already installed")
-            .setMessage("Replace it with this copy, or keep both?")
-            .setPositiveButton("Replace", (d, w) -> installExtracted(path, name, "replace", done))
-            .setNeutralButton("Keep both", (d, w) -> installExtracted(path, name, "keep_both", done))
-            .setNegativeButton("Cancel", (d, w) -> cancel.run())
-            .setOnCancelListener(d -> cancel.run()).show();
+    /** Called by LauncherActivity after a mod archive has been extracted to a local path. */
+    void installExtracted(String path, String name, Runnable done) {
+        install(name, JSONObject.NULL, done, existing -> object("install_extracted", "path", path, "name", name, "existing", existing));
     }
 
-    private void installExtracted(String path, String name, String existing, Runnable done) {
+    /**
+     * Opens the FOMOD installer in the unpacked mod at {@code path}. Its choices are asked for step by step;
+     * {@code done} removes the unpacked files once the mod is installed or the installer is closed.
+     */
+    void openInstaller(String path, String name, Runnable done) {
+        activity.runOnUiThread(() -> message("Opening the mod's installer…"));
+        new Thread(() -> {
+            JSONObject view = null;
+            String error = "This installer has no ModuleConfig.xml that can be read.";
+            try {
+                Object reply = send("stage_mod", "path", path, "name", name);
+                if (reply instanceof JSONObject) view = (JSONObject) reply;
+            } catch (IOException | JSONException e) { error = e.getMessage(); }
+            final JSONObject steps = view;
+            final String failed = error;
+            if (steps == null && done != null) done.run();
+            activity.runOnUiThread(() -> {
+                activity.working(false, null);
+                if (steps == null) { message("The mod was not installed: " + failed); return; }
+                if (activity.isDestroyed() || activity.isFinishing()) { if (done != null) done.run(); return; }
+                message("");
+                new FomodScreen(activity, this, steps,
+                    () -> install(name, JSONObject.NULL, done, existing -> object("install_staged", "name", name, "existing", existing)),
+                    () -> cancelInstall(done)).show();
+            });
+        }, "nvf-mod-installer").start();
+    }
+
+    private void cancelInstall(Runnable done) {
+        message("Install cancelled.");
+        try { send("discard_staged"); } catch (IOException | JSONException ignored) { /* nothing was open */ }
+        if (done != null) new Thread(done, "nvf-mod-cleanup").start();
+    }
+
+    /** The mod is already installed: nothing has changed yet, and the extracted files are still there. */
+    private void askAboutExisting(String name, String installed, Runnable done, Install install) {
+        new AlertDialog.Builder(activity).setTitle(installed + " is already installed")
+            .setMessage("Replace it with this copy, or keep both?")
+            .setPositiveButton("Replace", (d, w) -> install(name, "replace", done, install))
+            .setNeutralButton("Keep both", (d, w) -> install(name, "keep_both", done, install))
+            .setNegativeButton("Cancel", (d, w) -> cancelInstall(done))
+            .setOnCancelListener(d -> cancelInstall(done)).show();
+    }
+
+    private static String names(JSONArray list) throws JSONException {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; list != null && i < list.length(); i++) out.add(list.getString(i));
+        return String.join(", ", out);
+    }
+
+    private void install(String name, Object existing, Runnable done, Install install) {
         busy = true;
         message("Installing mod…");
         new Thread(() -> {
             String outcome;
             try {
-                JSONObject result = object("install_extracted", "path", path, "name", name,
-                    "existing", existing == null ? JSONObject.NULL : existing);
+                JSONObject result = install.run(existing);
                 String installed = result.optString("exists", "");
                 if (!installed.isEmpty()) {
                     activity.runOnUiThread(() -> {
                         busy = false;
-                        if (!activity.isDestroyed()) askAboutExisting(path, name, installed, done);
+                        if (!activity.isDestroyed()) askAboutExisting(name, installed, done, install);
                         else if (done != null) done.run();
                     });
                     return;
                 }
                 outcome = "Installed " + result.optString("installed", name) + " (" + result.optInt("files", 0) + " files). Its plugins are in the load order below.";
-                org.json.JSONArray warnings = result.optJSONArray("warnings");
+                JSONArray warnings = result.optJSONArray("warnings");
                 for (int w = 0; warnings != null && w < warnings.length(); w++) {
                     JSONObject wi = warnings.getJSONObject(w);
-                    outcome += "\n\u26A0 " + wi.optString("plugin") + " is off: missing master " + String.valueOf(wi.optJSONArray("missing")).replaceAll("[\\[\\]\"]", "") + ".";
+                    outcome += "\n\u26A0 " + wi.optString("plugin") + " is off: missing master " + names(wi.optJSONArray("missing")) + ".";
                 }
+                String skipped = names(result.optJSONArray("skipped"));
+                if (!skipped.isEmpty()) outcome += "\n\u26A0 Listed by the installer but not in the archive: " + skipped + ".";
             } catch (Exception e) {
                 outcome = "Mod install failed: " + (e.getMessage() == null ? "unknown error" : e.getMessage());
             }
@@ -250,21 +295,10 @@ final class MobileLauncher {
         }, "nvf-mod-install").start();
     }
 
-    void stageMod(String path) {
-        act(() -> {
-            JSONObject reply = object("stage_mod", "path", path);
-            String kind = reply.optString("kind", "simple");
-            if ("wizard".equals(kind)) {
-                message("FOMod installer detected: " + reply.optString("title", "mod") + ". Choice UI coming in the next build.");
-            } else {
-                message("Staged: " + reply.optString("name", "mod") + ". Tap Install to confirm.");
-            }
-            // Store for later install
-            this.stagedPath = path;
-            render();
-        });
+    /** One choice in the open installer; the reply is every step as it now stands. */
+    JSONObject pickOption(int step, int group, Integer option, boolean on) throws IOException, JSONException {
+        return object("pick_staged", "step", step, "group", group, "option", option == null ? JSONObject.NULL : option, "on", on);
     }
-    private String stagedPath;
 
     private Object send(String action, Object... arguments) throws IOException, JSONException {
         JSONObject payload = new JSONObject(); payload.put("action", action);
