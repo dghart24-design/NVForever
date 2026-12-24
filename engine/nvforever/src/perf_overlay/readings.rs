@@ -955,7 +955,9 @@ mod tests {
         // upscaling row, then the version last.
         let every = Rows { graph: true, split: true, loaded: true, upscale: true, ..on };
         let all = rows(&r, &every);
-        assert_eq!(all.iter().map(|r| r.label).collect::<Vec<_>>(), LABELS);
+        // The split's two Android rows need its parts, which this reading has none of.
+        let without_parts: Vec<_> = LABELS.into_iter().filter(|l| !["THREADS", "RENDER"].contains(l)).collect();
+        assert_eq!(all.iter().map(|r| r.label).collect::<Vec<_>>(), without_parts);
         assert_eq!(all.iter().map(|r| r.graph).collect::<Vec<_>>(), [false, true, false, false, false, false, false, false, false, false]);
         assert_eq!(all[2].value, "main  9.8  render  4.1 (wait  1.5) ms");
         assert_eq!(all[7].value, " 9 cells   2410 refs   12 actors   18240 entities");
