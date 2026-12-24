@@ -89,8 +89,8 @@ jobs:
       - name: Loading handoff, gyro math, markdown, updater and thermal state controls
         shell: bash
         run: |
-          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$RUNNER_TEMP/java-tests" android/app/src/main/java/org/nvforever/android/HandoffCoordinator.java android/app/src/main/java/org/nvforever/android/LoadingState.java android/app/src/main/java/org/nvforever/android/GyroMotion.java android/app/src/main/java/org/nvforever/android/PerformanceThermals.java android/app/src/main/java/org/nvforever/android/MarkdownParser.java android/app/src/main/java/org/nvforever/android/UpdatePolicy.java android/tests/HandoffCoordinatorTest.java android/tests/GyroMotionTest.java android/tests/AndroidPerformanceTest.java android/tests/MarkdownParserTest.java android/tests/UpdatePolicyTest.java
-          for control in HandoffCoordinatorTest GyroMotionTest AndroidPerformanceTest MarkdownParserTest UpdatePolicyTest; do
+          "$JAVA_HOME/bin/javac" -encoding UTF-8 -d "$RUNNER_TEMP/java-tests" android/app/src/main/java/org/nvforever/android/HandoffCoordinator.java android/app/src/main/java/org/nvforever/android/LoadingState.java android/app/src/main/java/org/nvforever/android/GyroMotion.java android/app/src/main/java/org/nvforever/android/PerformanceThermals.java android/app/src/main/java/org/nvforever/android/MarkdownParser.java android/app/src/main/java/org/nvforever/android/UpdatePolicy.java android/tests/HandoffCoordinatorTest.java android/tests/GyroMotionTest.java android/tests/AndroidPerformanceTest.java android/app/src/main/java/org/nvforever/android/DriverCrashPolicy.java android/tests/DriverCrashPolicyTest.java android/tests/MarkdownParserTest.java android/tests/UpdatePolicyTest.java
+          for control in HandoffCoordinatorTest GyroMotionTest AndroidPerformanceTest DriverCrashPolicyTest MarkdownParserTest UpdatePolicyTest; do
             "$JAVA_HOME/bin/java" -cp "$RUNNER_TEMP/java-tests" "org.nvforever.android.$control"
           done
       - name: Independent native-window loading cover controls
@@ -108,10 +108,24 @@ jobs:
       - name: Skinning WESL, SPIR-V and matrix layout controls
         shell: bash
         run: cargo test --manifest-path tools/android/skinning-check/Cargo.toml --target-dir target-android-cpu --locked --jobs 6
+      - name: Restore the saved signing key
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NVF_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo "::warning::No saved signing key. This APK cannot install over one from another run without an uninstall, which deletes saves."
+            exit 0
+          fi
+          base64 --decode <<< "$KEYSTORE_BASE64" > "$RUNNER_TEMP/nvf-signing.p12"
+          echo "NVF_ANDROID_KEYSTORE=$RUNNER_TEMP/nvf-signing.p12" >> "$GITHUB_ENV"
       - name: Build the signed ARM64 test APK
         shell: bash
         env:
           NVF_ANDROID_PROFILE: ${{ inputs.profile || 'android-dev' }}
+          NVF_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.NVF_ANDROID_KEYSTORE_PASSWORD }}
+          NVF_ANDROID_KEY_ALIAS: nvforever
         run: |
           args=(--jobs 2)
           if [[ "$NVF_ANDROID_PROFILE" == "release" ]]; then
@@ -120,6 +134,9 @@ jobs:
           python3 tools/android/build.py "${args[@]}"
       - name: Build the unsigned release package and verify Android privacy policy
         shell: bash
+        env:
+          NVF_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.NVF_ANDROID_KEYSTORE_PASSWORD }}
+          NVF_ANDROID_KEY_ALIAS: nvforever
         run: |
           gradle -p android --no-daemon --max-workers=2 :app:lintDebug :app:assembleRelease
           tools="$ANDROID_HOME/build-tools/35.0.1"

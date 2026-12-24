@@ -197,13 +197,36 @@ final class MobileLauncher {
     }
 
     /** Called by LauncherActivity after a mod archive has been extracted to a local path. */
-    void installExtracted(String path, String name, Runnable done) {
+    void installExtracted(String path, String name, Runnable done) { installExtracted(path, name, null, done); }
+
+    /** The mod is already installed: nothing has changed yet, and the extracted files are still there. */
+    private void askAboutExisting(String path, String name, String installed, Runnable done) {
+        Runnable cancel = () -> { message("Install cancelled."); if (done != null) new Thread(done, "nvf-mod-cleanup").start(); };
+        new AlertDialog.Builder(activity).setTitle(installed + " is already installed")
+            .setMessage("Replace it with this copy, or keep both?")
+            .setPositiveButton("Replace", (d, w) -> installExtracted(path, name, "replace", done))
+            .setNeutralButton("Keep both", (d, w) -> installExtracted(path, name, "keep_both", done))
+            .setNegativeButton("Cancel", (d, w) -> cancel.run())
+            .setOnCancelListener(d -> cancel.run()).show();
+    }
+
+    private void installExtracted(String path, String name, String existing, Runnable done) {
         busy = true;
         message("Installing mod…");
         new Thread(() -> {
             String outcome;
             try {
-                JSONObject result = object("install_extracted", "path", path, "name", name);
+                JSONObject result = object("install_extracted", "path", path, "name", name,
+                    "existing", existing == null ? JSONObject.NULL : existing);
+                String installed = result.optString("exists", "");
+                if (!installed.isEmpty()) {
+                    activity.runOnUiThread(() -> {
+                        busy = false;
+                        if (!activity.isDestroyed()) askAboutExisting(path, name, installed, done);
+                        else if (done != null) done.run();
+                    });
+                    return;
+                }
                 outcome = "Installed " + result.optString("installed", name) + " (" + result.optInt("files", 0) + " files). Its plugins are in the load order below.";
                 org.json.JSONArray warnings = result.optJSONArray("warnings");
                 for (int w = 0; warnings != null && w < warnings.length(); w++) {
@@ -862,7 +885,11 @@ final class MobileLauncher {
                 renderHere();
             }));
         }
-        if (AdrenoDriver.isInstalled(activity)) {
+        if (AdrenoDriver.isDisabled(activity)) add(gpu, tap("Try this driver again", false, editable(), () -> {
+            message(AdrenoDriver.reenable(activity) ? "Custom driver turned back on for the next launch." : "Could not turn the driver back on.");
+            renderHere();
+        }));
+        if (AdrenoDriver.isInstalled(activity) || AdrenoDriver.isDisabled(activity)) {
             add(gpu, tap("Clear custom driver", false, editable(), () -> {
                 if (AdrenoDriver.clear(activity)) {
                     message("Custom driver cleared. Using system Vulkan driver on next launch.");

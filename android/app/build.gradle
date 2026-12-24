@@ -42,7 +42,28 @@ android {
     sourceSets.main.assets.srcDirs = ['../../runtime-assets']
     sourceSets.main.jniLibs.srcDirs = ['../../native-libs']
     packaging { jniLibs { useLegacyPackaging = true } }
-    buildTypes { release { minifyEnabled false } }
+    // One saved key for every build, so a new APK installs over the last one and keeps its saves.
+    // Without NVF_ANDROID_KEYSTORE the debug build uses the machine's own temporary key, as before.
+    def keystorePath = providers.environmentVariable('NVF_ANDROID_KEYSTORE').orNull
+    if (keystorePath) {
+        def secret = { String name ->
+            def value = providers.environmentVariable(name).orNull
+            if (!value) throw new GradleException("NVF_ANDROID_KEYSTORE is set but ${name} is not")
+            value
+        }
+        signingConfigs {
+            saved {
+                storeFile file(keystorePath)
+                storePassword secret('NVF_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias secret('NVF_ANDROID_KEY_ALIAS')
+                keyPassword secret('NVF_ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug { if (keystorePath) signingConfig signingConfigs.saved }
+        release { minifyEnabled false }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 

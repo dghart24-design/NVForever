@@ -241,6 +241,8 @@ public final class GameActivity extends NativeActivity {
         String bounds = validateRestartArgs(args);
         if (bounds != null) return bounds;
         if (!restartQueued.compareAndSet(false, true)) return "";
+        // Loading a save kills this process once the new cover is up, so onDestroy never runs.
+        AdrenoDriver.markHandover(this);
         runOnUiThread(() -> {
             if (loadingCover == null || !loadingCover.show()) { coverUnavailable(); return; }
             LoadingUi.immersive(this);
@@ -256,8 +258,8 @@ public final class GameActivity extends NativeActivity {
     }
     public String engineStopped(String reason) {
         // An empty reason is the pause-menu exit. A reason is an error (a lost GPU device, GPU memory):
-        // that must still count against a custom driver, so it only hands the clocks back.
-        if (reason.isEmpty()) AdrenoDriver.markHealthy(this); else AdrenoDriver.restoreClocks(this);
+        // that must still count against a custom driver.
+        if (reason.isEmpty()) AdrenoDriver.markHealthy(this); else AdrenoDriver.markFault(this);
         sendLoading(RestartActivity.FAILURE);
         runOnUiThread(() -> {
             if (!reason.isEmpty()) startActivity(new Intent(this, LauncherActivity.class)

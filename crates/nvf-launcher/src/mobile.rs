@@ -23,7 +23,7 @@ enum Request {
     Mods,
     Plugin { name: String, change: PluginChange },
     StageMod { path: PathBuf },
-    InstallExtracted { path: PathBuf, name: String },
+    InstallExtracted { path: PathBuf, name: String, existing: Option<Existing> },
     ImportMod { path: PathBuf, name: Option<String>, replace: Option<bool> },
     UninstallMod { name: String },
     ToggleMod { name: String },
@@ -172,7 +172,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
             Ok(Value::Null)
         }
         Request::StageMod { path } => stage_mod(home, &path),
-        Request::InstallExtracted { path, name } => install_extracted(home, &path, &name),
+        Request::InstallExtracted { path, name, existing } => install_extracted(home, &ini, &path, &name, existing),
         Request::ImportMod { path, name, replace } => {
             let game = launch::game_from_ini(&ini);
             let (mod_name, plugins) = mods::import_mod(home, game.as_ref(), &ini, &path, name.as_deref(), replace.unwrap_or(false))?;
@@ -611,6 +611,7 @@ fn control(row: &catalog::Row, value: &str, home: &Path) -> Value {
 }
 
 mod mods;
+mod sort;
 #[cfg(test)]
 mod tests;
 
@@ -631,204 +632,13 @@ fn sort_plugins_action(home: &EngineHome) -> Result<Value, String> {
         .ok_or(IMPORT_FIRST)?;
     let mut list = plugin_list(home)?;
     let mods = home.mods();
-    // Master-based topological sort: a plugin loads after every master it lists.
-    // Official plugins stay in their original relative order at the front.
-    let mut order: Vec<String> = list.entries.iter().map(|e| e.name.clone()).collect();
-    let mut masters_of: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-    for name in &order {
-        let path = find_plugin(&mods, name).or_else(|| game.data_file(name));
-        let masters = path.as_ref().map(|p| plugins::master_names(p)).unwrap_or_default();
-        masters_of.insert(name.to_ascii_lowercase(), masters);
-    }
-    let is_official = |n: &str| {
-        matches!(n.to_ascii_lowercase().as_str(),
-            "falloutnv.esm" | "deadmoney.esm" | "honesthearts.esm" |
-            "oldworldblues.esm" | "lonesomeroad.esm" | "gunrunnersarsenal.esm")
-    };
-    // Stable: keep original order except to satisfy master-before-dependent.
-    let mut changed = true;
-    let mut passes = 0;
-    while changed && passes < order.len() + 1 {
-        changed = false;
-        passes += 1;
-        for i in 0..order.len() {
-            let name = order[i].clone();
-            if is_official(&name) { continue; }
-            let masters = masters_of.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default();
-            for master in &masters {
-                if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
-                    if mi > i {
-                        // Move this plugin to just after its master.
-                        let item = order.remove(i);
-                        let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
-                        order.insert(new_mi + 1, item);
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-            if changed { break; }
-        }
-    }
-    // Small embedded New Vegas rules: plugin must load after the listed ones.
-    // Applied after the master sort; ignored if the target is missing.
-    const NV_RULES: &[(&str, &[&str])] = &[
-        ("HonestHearts.esm", &["DeadMoney.esm"]),
-        ("OldWorldBlues.esm", &["DeadMoney.esm", "HonestHearts.esm"]),
-        ("LonesomeRoad.esm", &["DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm"]),
-        ("GunRunnersArsenal.esm", &["DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm"]),
-        ("CaravanPack.esm", &["DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "OldWorldBlues.esm"]),
-        ("ClassicPack.esm", &["DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "OldWorldBlues.esm"]),
-        ("MercenaryPack.esm", &["ClassicPack.esm"]),
-        ("TribalPack.esm", &["ClassicPack.esm", "MercenaryPack.esm"]),
-        ("PUPFNV.esm", &["NOPE.esm", "Unofficial Patch NVSE Plus.esp", "YUP - Base Game + All DLC.esm", "YUPDate.esm"]),
-        ("Unofficial Patch NVSE Plus.esp", &["NOPE.esm", "YUP - Base Game + All DLC.esm"]),
-        ("YUP - Honest Hearts.esm", &["YUP - Dead Money.esm"]),
-        ("YUP - Old World Blues.esm", &["YUP - Dead Money.esm", "YUP - Honest Hearts.esm"]),
-        ("YUP - Lonesome Road.esm", &["YUP - Dead Money.esm", "YUP - Honest Hearts.esm", "YUP - Old World Blues.esm"]),
-        ("YUP - Gun Runners Arsenal.esm", &["YUP - Lonesome Road.esm"]),
-        ("Placement Fixes.esm", &["Landscape Disposition Fix.esm", "Landscape Texture Improvements.esm", "Landscape Texture Improvements TTW.esm", "Landscape Texture Improvements - YUP Patch.esm"]),
-        ("Strip Lights Region Fix.esm", &["TaleOfTwoWastelands.esm", "NOPE.esm", "YUP - Base Game + All DLC.esm", "YUPTTW.esm"]),
-        ("Strip Lights Region Fix - *.esp", &["Strip Lights Region Fix.esp"]),
-        ("FNV_Optimization.esm", &["AWorldOfPain(Preview).esm", "Masters of the Madre.esm", "OliverSwanickFollower.esp", "TGDLCIO.esm", "vault22FloralOverhaul.esm"]),
-        ("Bashed Patch*.esp", &["FNVMerged.esp", "MergedPatch.esp"]),
-        ("Smashed Patch.esp", &["TES5Merged.esp"]),
-        ("HighPriorityLOD.esp", &["FNVLODGen.esp", "VNV LOD Plugins.esp"]),
-        ("HighPriorityLOD_FreesideOpen.esp", &["HighPriorityLOD.esp"]),
-        ("HighPriorityLOD_PerformanceTitans.esp", &["HighPriorityLOD.esp"]),
-        ("HighPriorityLOD_RemasteredQuaries.esp", &["HighPriorityLOD.esp"]),
-        ("HighPriorityLOD_RevisedMojave.esp", &["HighPriorityLOD.esp"]),
-        ("HighPriorityLOD_TTW.esp", &["HighPriorityLOD.esp"]),
-        ("HighPriorityLOD_RevisedMojave.esp", &["VNV LOD Plugins.esp"]),
-        ("TreeLOD_Vanilla.esp", &["FNVLODGen.esp", "HighPriorityLOD.esp", "HighPriorityLOD_TTW.esp", "VNV LOD Plugins.esp"]),
-        ("TreeLOD_MFO.esp", &["FNVLODGen.esp", "HighPriorityLOD.esp", "HighPriorityLOD_TTW.esp", "VNV LOD Plugins.esp"]),
-        ("VNV LOD Plugins.esp", &["FNVLODGen.esp"]),
-        ("EVE FNV - ALL DLC.esp", &["Improved Sound FX.esp"]),
-        ("Book of Steel.esp", &["Boacombat2glove", "boa ncrpahelmet.esp"]),
-        ("PAVE_NV.esp", &["boa ncrpahelmet.esp", "Book of Steel.esp", "fixy crap ttw.esp", "fixy crap ue.esp"]),
-        ("PAVE_NV_TTW.esp", &["boa ncrpahelmet.esp", "Book of Steel.esp", "fixy crap ttw.esp", "fixy crap ue.esp"]),
-        ("FNV Realistic Wasteland Lighting - Darker Nights.esp", &["FNV Realistic Wasteland Lighting - Full.esp", "FNV Realistic Wasteland Lighting - No DLC.esp"]),
-        ("Weathers Revised.esp", &["Perfect Skies.esp"]),
-        ("ILO - Dead Money.esp", &["ILO - Fallout New Vegas.esp"]),
-        ("ILO - Honest Hearts.esp", &["ILO - Fallout New Vegas.esp"]),
-        ("ILO - Old World Blues.esp", &["ILO - Fallout New Vegas.esp"]),
-        ("ILO - Lonesome Road.esp", &["ILO - Fallout New Vegas.esp"]),
-        ("ILO - A World of Pain.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - D.E.I.M.O.S.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - GS Shack.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - New Vegas Bounties.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - New Vegas Bounties II.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - NVInteriors Project.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - NVInteriors Project - AWOP.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - Project Reality Patch.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("ILO - Tale of Two Wastelands.esp", &["ILO - Fallout New Vegas.esp", "Interior Lighting Overhaul - Ultimate Edition.esp"]),
-        ("Lucky 38 Lights Redone.esp", &["Strip Lights Region Fix.esp"]),
-        ("True Weathers TTW.esp", &["DNWeathers.esp"]),
-        ("T4-plugin.esp", &["TribalFixes.esp"]),
-        ("Landscape Disposition Fix.esm", &["Landscape Texture Improvements.esm", "Landscape Texture Improvements TTW.esm", "Landscape Texture Improvements - YUP Patch.esm"]),
-        ("Landscape Texture Improvements - AWOLP Patch.esm", &["A World of Pain Revised.esm"]),
-        ("Landscape Texture Improvements - NVLORR Patch.esm", &["New Vegas Landscape Overhaul.esm"]),
-        ("AGE - Anchorage Gear Extension.esp", &["DelayDLCRedux.esp", "FafnirUniqueTTWOverhaul.esp"]),
-        ("AguaFria.esm", &["ExtraGoodies.esp", "Goodies.esp"]),
-        ("Dead Hand.esm", &["Goodies.esp", "ExtraGoodies.esp", "Leveled DLC Delay.esm"]),
-        ("FlashlightNVSE.esp", &["Pip-Boy Light - Amber.esp", "Pip-Boy Light - Blue.esp", "Pip-Boy Light - Green.esp", "Pip-Boy Light - Vanilla.esp", "Pip-Boy Light - White.esp"]),
-        ("Vanilla Enhancements.esm", &["d20Consistency.esm"]),
-        ("Wastelands Improvements Collection.esm", &["d20Consistency.esm"]),
-        ("NewVegasBountiesIII.esp", &["NewVegasBounties.esp", "NewVegasBountiesII.esp"]),
-        ("NewVegasKiller.esm", &["NewVegasBounties.esm"]),
-        ("TheInheritance.esp", &["NewVegasBounties.esp", "NewVegasBountiesII.esp"]),
-        ("A Crime Against Nature.esp", &["Cannibal Reborn.esp"]),
-        ("MMM-CCARC-TTW.esp", &["1nivVSLArmors.esp", "Classic Combat Armor Replacer Redux TTW.esp", "Enclave and BoS Classic Combat Armor .esp"]),
-        ("Big Town Extensions.esm", &["AWorldOfPainFO3.esm"]),
-        ("NewCalifornia.esm", &["CaravanPack.esm", "ClassicPack.esm", "DeadMoney.esm", "GunRunnersArsenal.esm", "HonestHearts.esm", "LonesomeRoad.esm", "MercenaryPack.esm", "NOPE.esm", "OldWorldBlues.esm", "TribalPack.esm", "YUP - Base Game.esm", "YUP - Base Game + All DLC.esm"]),
-        ("The Megaton Walkway - TTW.esm", &["Expanded Megaton House - TTW.esp"]),
-        ("Simple Open Strip.esm", &["Lightweight Strip Overhaul.esm"]),
-        ("ATMOS - Atmospheric Lighting Tweaks Patch.esp", &["Atmospheric Lighting Tweaks TTW.esp"]),
-        ("TaleOfTwoWastelands.esm", &["CaravanPack.esm", "ClassicPack.esm", "MercenaryPack.esm", "TribalPack.esm"]),
-        ("Fallout3.esm", &["GunRunnersArsenal.esm"]),
-        ("BrokenSteel.esm", &["Anchorage.esm", "ThePitt.esm"]),
-        ("PointLookout.esm", &["Anchorage.esm", "BrokenSteel.esm", "ThePitt.esm"]),
-        ("ThePitt.esm", &["Anchorage.esm"]),
-        ("Zeta.esm", &["Anchorage.esm", "BrokenSteel.esm", "PointLookout.esm", "ThePitt.esm"]),
-        ("FCOMaster.esm", &["ProjectBrazil.esm"]),
-        ("TTWInteriorsProject_Combo.esm", &["AWorldOfPainFO3.esm", "MothershipZetaRehaul.esm"]),
-        ("jsawyer.esp", &["YUP - NPC Fixes (Base Game + All DLC).esp", "TTW_AnchorageCustomization.esp", "TTW_NoKarmaDCFollowers.esp", "TTW_OutcastTrading.esp", "TTW_Reputation.esp", "TTW_SpeechChecks.esp", "TTW Anchorage Customization - Speech Checks.esp", "TTW_StartupMenu.esp", "TTW_StashPackOptions.esp", "TTW_WildWasteland.esp", "TTWOptions.esp"]),
-        ("JSawyer - CE.esp", &["EVE FNV - ALL DLC.esp", "IMPACT.esp", "IMPACT - ALLDLC.esp", "IMPACT-POPMerged.esp", "IMPACT - TTW.esp", "Project Nevada - Cyberware Additions.esp", "Project Nevada - All DLC.esp"]),
-        ("JSawyer - EVE.esp", &["EVE FNV - ALL DLC.esp"]),
-        ("JSawyer - IMPACT.esp", &["IMPACT.esp", "IMPACT - ALLDLC.esp", "IMPACT-POPMerged.esp", "IMPACT - TTW.esp"]),
-        ("JSawyer - Project Nevada.esp", &["Project Nevada - Cyberware Additions.esp", "Project Nevada - All DLC.esp"]),
-        ("Equipment Restoration Project.esp", &["EVE FNV - ALL DLC.esp", "IMPACT.esp", "IMPACT - ALLDLC.esp", "IMPACT-POPMerged.esp", "IMPACT - TTW.esp", "jsawyer.esp", "JSawyer - CE.esp", "Project Nevada - Cyberware Additions.esp", "Project Nevada - All DLC.esp", "357retex.esp", "christinecos.esp", "GRA WRP Compatibility Patch.esp", "GRA WRP Compatibility Patch no Brush Gun.esp", "GRA-WRP-Patch-Two_Unofficial.esp", "singleshot_retex.esp"]),
-        ("Equipment Restoration Project - EVE.esp", &["EVE FNV - ALL DLC.esp"]),
-        ("Equipment Restoration Project - IMPACT.esp", &["IMPACT.esp", "IMPACT - ALLDLC.esp", "IMPACT-POPMerged.esp", "IMPACT - TTW.esp"]),
-        ("Equipment Restoration Project - JSawyer.esp", &["jsawyer.esp", "JSawyer - CE.esp"]),
-        ("Equipment Restoration Project - Project Nevada.esp", &["Project Nevada - Cyberware Additions.esp", "Project Nevada - All DLC.esp"]),
-        ("Equipment Restoration Project - WRP.esp", &["357retex.esp", "christinecos.esp", "GRA WRP Compatibility Patch.esp", "GRA WRP Compatibility Patch no Brush Gun.esp", "GRA-WRP-Patch-Two_Unofficial.esp", "singleshot_retex.esp"]),
-        ("betsybrahmin.esp", &["kochandbohr.esp", "rotfacetoriches.esp"]),
-        ("betsybrahminFSO.esp", &["kochandbohr.esp", "rotfacetoriches.esp"]),
-        ("FCO - Roberts Patch.esp", &["Roberts_NewVegas.esp"]),
-        ("Weapons.of.the.New.Millenia.Store.LITE.esp", &["GRARG.esp"]),
-        ("ADAM Complete.esp", &["RaestlozFactionArmorEnhancement.esp", "TrooperOverhaul-Dragbody.esp"]),
-        ("GRA - The Right to Bear Arms.esp", &["1nivVSLArmors.esp", "Delay DLC - DM + HH + OWB + LR + GRA.esp", "TrooperOverhaul-Dragbody.esp", "DragonskinNCRPersonnelWearingOutfits.esp"]),
-        ("New Vegas Redesigned 3.esm", &["Project Beauty.esm"]),
-        ("BraveNewWorld.esm", &["New Vegas Redesigned 3.esm"]),
-        ("47 ENB Weather - TTW Patch.esp", &["47 ENB Weather.esp"]),
-    ];
-    for (pattern, after) in NV_RULES {
-        // A `*` in the pattern stands for any run of characters (Bashed Patch, 0.esp ...).
-        let matching: Vec<String> = order.iter().filter(|n| glob_match(pattern, n)).cloned().collect();
-        for plugin in matching {
-            for master in *after {
-                if let Some(mi) = order.iter().position(|n| n.eq_ignore_ascii_case(master)) {
-                    if let Some(pi) = order.iter().position(|n| n.eq_ignore_ascii_case(&plugin)) {
-                        if pi < mi {
-                            let item = order.remove(pi);
-                            let new_mi = order.iter().position(|n| n.eq_ignore_ascii_case(master)).unwrap();
-                            order.insert(new_mi + 1, item);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Rebuild entries in the new order, preserving active flags.
-    let mut new_entries = Vec::new();
-    for name in &order {
-        if let Some(e) = list.entries.iter().find(|e| e.name.eq_ignore_ascii_case(name)) {
-            new_entries.push(e.clone());
-        }
-    }
-    list.entries = new_entries;
-    let path = home.plugins_file();
-    fnv_install::guard_write(&path, Some(&game)).map_err(|e| e.to_string())?;
-    fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())?;
+    let names: Vec<String> = list.entries.iter().map(|e| e.name.clone()).collect();
+    let masters: Vec<Vec<String>> = names.iter()
+        .map(|name| find_plugin(&mods, name).or_else(|| game.data_file(name)).map(|p| plugins::master_names(&p)).unwrap_or_default())
+        .collect();
+    list.entries = sort::sorted(&names, &masters).into_iter().map(|i| list.entries[i].clone()).collect();
+    write_plugin_list(home, Some(&game), &list)?;
     Ok(json!({"sorted": list.entries.len()}))
-}
-
-/// Case-insensitive match of a plugin name against a pattern whose only special character is `*`.
-fn glob_match(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let n: Vec<char> = name.to_lowercase().chars().collect();
-    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
-    while ni < n.len() {
-        if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = ni;
-            pi += 1;
-        } else if pi < p.len() && p[pi] == n[ni] {
-            pi += 1;
-            ni += 1;
-        } else if let Some(sp) = star {
-            pi = sp + 1;
-            mark += 1;
-            ni = mark;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
@@ -846,73 +656,80 @@ fn find_plugin(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn install_extracted(home: &EngineHome, src: &Path, name: &str) -> Result<Value, String> {
+/// What to do when a mod of the same name is already installed.
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Existing { Replace, KeepBoth }
+
+/// Installs an extracted mod through [`mods::import_mod`], so a failure part-way puts the previous
+/// copy and both lists back. Without `existing`, a mod of the same name is left alone and the reply
+/// is `{"exists": name}` for the launcher to ask about.
+fn install_extracted(home: &EngineHome, ini: &str, src: &Path, name: &str, existing: Option<Existing>) -> Result<Value, String> {
     if !src.is_dir() {
         return Err("Extracted path is not a directory.".into());
     }
     let clean = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '_').collect::<String>();
-    let clean = if clean.is_empty() { "Imported Mod".to_string() } else { clean };
-    let dest = home.mods().join(&clean);
-    let mut dest = dest;
-    let mut n = 2;
-    while dest.exists() {
-        dest = home.mods().join(format!("{clean} ({n})"));
-        n += 1;
-        if n > 20 { return Err(format!("A mod named '{clean}' already exists and could not find a free name.")); }
+    let clean = clean.trim();
+    let mut target = if clean.is_empty() { "Imported Mod".to_string() } else { clean.to_string() };
+    let installed: Vec<String> = std::fs::read_dir(home.mods()).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().into_string().ok()).collect();
+    let taken = |name: &str| installed.iter().find(|n| n.eq_ignore_ascii_case(name));
+    if let Some(found) = taken(&target) {
+        match existing {
+            None => return Ok(json!({"exists": found})),
+            Some(Existing::Replace) => {}
+            Some(Existing::KeepBoth) => {
+                target = (2..=20).map(|n| format!("{target} ({n})")).find(|n| taken(n).is_none())
+                    .ok_or_else(|| format!("A mod named '{target}' already exists and could not find a free name."))?;
+            }
+        }
     }
-    std::fs::create_dir_all(home.mods()).map_err(|e| e.to_string())?;
-    let root = find_data_root(src);
-    // Mods live only under NVForever's own mods folder; the plugin list and the engine's mod
-    // layers read them from there. Nothing is written into the game's Data folder.
-    copy_dir_recursive(&root, &dest).map_err(|e| e.to_string())?;
+    let game = launch::game_from_ini(ini);
+    let replace = existing == Some(Existing::Replace);
+    // The copy being replaced may hold plugins that the new one does not.
+    let previous = if replace {
+        taken(&target).map(|n| plugins::plugins_in_tree(&home.mods().join(n))).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let (mod_name, found) = mods::import_mod(home, game.as_ref(), ini, src, Some(&target), replace)?;
+    drop_gone_plugins(home, game.as_ref(), &previous)?;
+
+    // The import turns the mod's plugins on. One whose master is not installed would stop the game
+    // from loading its content properly, so it goes back off and the reply says why.
+    let mut warnings: Vec<Value> = Vec::new();
+    if let Some(game) = &game {
+        let mut list = plugin_list(home)?;
+        let problems = master_problems(home, game, &list);
+        for name in &found {
+            let Some((missing, _)) = problems.get(&name.to_ascii_lowercase()).filter(|p| !p.0.is_empty()) else { continue };
+            warnings.push(json!({"plugin": name, "missing": missing}));
+            for entry in list.entries.iter_mut().filter(|e| e.name.eq_ignore_ascii_case(name)) {
+                entry.active = false;
+            }
+        }
+        if !warnings.is_empty() {
+            write_plugin_list(home, Some(game), &list)?;
+        }
+    }
+
+    let dest = home.mods().join(&mod_name);
     let mut files = Vec::new();
     list_files(&dest, &dest, &mut files);
-    if files.is_empty() {
-        let _ = std::fs::remove_dir_all(&dest);
-        return Err("The archive had no files to install.".into());
-    }
     let manifest = json!({
-        "name": clean,
+        "name": mod_name,
         "time": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         "fileCount": files.len(),
         "files": files.iter().take(5000).collect::<Vec<_>>(),
     });
     let _ = std::fs::write(dest.join(MOD_MANIFEST), manifest.to_string());
-    {
-        let ini = std::fs::read_to_string(home.config_file()).unwrap_or_default();
-        let game = launch::game_from_ini(&ini);
-        let mut rows = mods::load_mod_rows(home, &ini);
-        if !rows.iter().any(|r| !r.separator && r.name.eq_ignore_ascii_case(&clean)) {
-            rows.push(fnv_install::mod_order::ModLine::module(clean.clone(), true));
-            let _ = mods::write_mod_order(home, game.as_ref(), &rows);
-        }
-        let _ = mods::activate_folder_plugins(home, game.as_ref(), &clean);
-    }
-    // Gives the new mod's plugins their lines and turns them on (not those whose masters are missing).
-    let mut warnings: Vec<Value> = Vec::new();
-    if let Some(game) = std::fs::read_to_string(home.config_file()).ok().and_then(|ini| launch::game_from_ini(&ini)) {
-        if let Ok(sync) = plugins::sync(home, &game) {
-            if !sync.added.is_empty() {
-                let mut list = plugin_list(home).unwrap_or_default();
-                let problems = master_problems(home, &game, &list);
-                for name in &sync.added {
-                    let missing = problems.get(&name.to_ascii_lowercase()).map(|p| p.0.clone()).unwrap_or_default();
-                    if !missing.is_empty() {
-                        warnings.push(json!({"plugin": name, "missing": missing}));
-                        continue; // installed, but left off until its master is there
-                    }
-                    if let Some(e) = list.entries.iter_mut().find(|e| e.name.eq_ignore_ascii_case(name)) {
-                        if !is_official_plugin(&e.name) { e.active = true; }
-                    }
-                }
-                let _ = std::fs::write(home.plugins_file(), list.to_text());
-            }
-        }
-    }
-    if let Some(game) = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default()) {
-        let _ = plugins::sync(home, &game);
-    }
-    Ok(json!({"installed": clean, "path": dest.to_string_lossy(), "files": files.len(), "warnings": warnings}))
+    Ok(json!({"installed": mod_name, "path": dest.to_string_lossy(), "files": files.len(), "warnings": warnings}))
+}
+
+fn write_plugin_list(home: &EngineHome, game: Option<&GameInstall>, list: &plugins::PluginList) -> Result<(), String> {
+    let path = home.plugins_file();
+    fnv_install::guard_write(&path, game).map_err(|e| e.to_string())?;
+    fnv_install::write_whole(&path, list.to_text().as_bytes()).map_err(|e| e.to_string())
 }
 
 const MOD_MANIFEST: &str = ".nvf-mod.json";
@@ -1051,6 +868,20 @@ fn toggle_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
     Ok(json!({"name": name, "on": now_on}))
 }
 
+/// Drops the lines of those of `owned` that no mod and not `Data` provides any more. A line left
+/// behind would also hide a missing master from the plugins that need it.
+fn drop_gone_plugins(home: &EngineHome, game: Option<&GameInstall>, owned: &[(String, PathBuf)]) -> Result<(), String> {
+    let mut list = plugin_list(home)?;
+    let before = list.entries.len();
+    list.entries.retain(|e| {
+        !owned.iter().any(|(n, _)| n.eq_ignore_ascii_case(&e.name))
+            || find_plugin(&home.mods(), &e.name).is_some()
+            || game.is_some_and(|g| g.data_file(&e.name).is_some())
+    });
+    if list.entries.len() == before { return Ok(()); }
+    write_plugin_list(home, game, &list)
+}
+
 fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
         return Err("That is not a mod folder name.".into());
@@ -1060,8 +891,11 @@ fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
     if !meta.is_dir() {
         return Err("That mod is not installed.".into());
     }
+    let owned = plugins::plugins_in_tree(&dir);
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    if let Some(game) = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default()) {
+    let game = launch::game_from_ini(&std::fs::read_to_string(home.config_file()).unwrap_or_default());
+    drop_gone_plugins(home, game.as_ref(), &owned)?;
+    if let Some(game) = game {
         let _ = plugins::sync(home, &game);
     }
     Ok(json!({"removed": name}))
@@ -1071,21 +905,6 @@ fn uninstall_mod(home: &EngineHome, name: &str) -> Result<Value, String> {
 fn is_official_plugin(name: &str) -> bool {
     ["FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm"]
         .iter().any(|p| p.eq_ignore_ascii_case(name))
-}
-
-fn copy_dir_recursive(src: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let to = dest.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &to)?;
-        } else {
-            std::fs::copy(entry.path(), &to)?;
-        }
-    }
-    Ok(())
 }
 
 /// Resolution values the engine accepts for `mobile-resolution` (engine/nvforever/src/mobile_performance.rs).
@@ -1112,39 +931,4 @@ fn apply_settings(text: &str, edits: &[(&str, &str)]) -> String {
         out = out.replace("\r\n", "\n").replace('\n', "\r\n");
     }
     out
-}
-
-fn find_data_root(src: &Path) -> PathBuf {
-    // Prefer a Data folder
-    if let Ok(entries) = std::fs::read_dir(src) {
-        for e in entries.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && e.file_name().eq_ignore_ascii_case("Data") {
-                return e.path();
-            }
-        }
-    }
-    // Or a folder that already contains textures/meshes/plugins
-    if has_game_content(src) { return src.to_path_buf(); }
-    // Look one level down
-    if let Ok(entries) = std::fs::read_dir(src) {
-        for e in entries.flatten() {
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) && has_game_content(&e.path()) {
-                return e.path();
-            }
-        }
-    }
-    src.to_path_buf()
-}
-fn has_game_content(dir: &Path) -> bool {
-    const DATA_NAMES: [&str; 21] = [
-        "meshes", "textures", "sound", "music", "video", "shaders", "scripts", "menus", "interface", "lodsettings",
-        "nvse", "fose", "obse", "config", "strings", "facegen", "grass", "trees", "seq", "ini", "calientetools",
-    ];
-    let Ok(entries) = std::fs::read_dir(dir) else { return false };
-    entries.flatten().any(|e| {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-        (is_dir && DATA_NAMES.contains(&name.as_str()))
-            || name.ends_with(".esp") || name.ends_with(".esm") || name.ends_with(".esl") || name.ends_with(".bsa")
-    })
 }

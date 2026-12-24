@@ -59,6 +59,9 @@ public final class AdrenoDriver {
     }
 
     private static File attemptMarker(Context c) { return new File(c.getFilesDir(), "custom_driver_attempt"); }
+    /** Written when the engine reports an error itself (a lost GPU device), then ends its own process. */
+    private static File faultMarker(Context c) { return new File(c.getFilesDir(), "custom_driver_fault"); }
+    private static File disabledDir(Context c) { return new File(c.getFilesDir(), DIR_NAME + ".disabled"); }
     private static File crashCount(Context c) { return new File(c.getFilesDir(), "custom_driver_crashes"); }
 
     private static void writeStatus(Context c, String text) {
@@ -116,6 +119,8 @@ public final class AdrenoDriver {
     }
 
     public static String status(Context context) {
+        if (isDisabled(context)) return displayName(disabledDir(context)) + ": turned off after "
+            + DriverCrashPolicy.LIMIT + " crashes in a row. The game uses the system driver.";
         if (!isInstalled(context)) return "System Vulkan driver (no custom driver installed)";
         String name = displayName(driverDir(context));
         if (!isAdreno()) return "Custom driver installed (" + name + ") but this device does not look like Qualcomm Adreno, so it is not used";
@@ -134,21 +139,22 @@ public final class AdrenoDriver {
         if (so == null) { Log.i(TAG, "No custom driver installed. Using system Vulkan driver."); return; }
         if (!isAdreno()) { writeStatus(context, "skipped: not an Adreno GPU"); return; }
         if (attemptMarker(context).exists()) {
-            // The last launch did not exit cleanly. Count it; only disable after two in a row.
+            // The last launch did not report a clean end. Count it only if the game really failed.
+            boolean blame = lastLaunchFailed(context);
             attemptMarker(context).delete();
+            faultMarker(context).delete();
             int n = 0;
-            try { n = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(crashCount(context).toPath())).trim()); } catch (Exception ignored) {}
-            n++;
-            try { java.nio.file.Files.write(crashCount(context).toPath(), String.valueOf(n).getBytes()); } catch (Exception ignored) {}
-            if (n >= 2) {
-                File off = new File(context.getFilesDir(), DIR_NAME + ".disabled");
+            if (blame) {
+                try { n = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(crashCount(context).toPath())).trim()); } catch (Exception ignored) {}
+                n++;
+                try { java.nio.file.Files.write(crashCount(context).toPath(), String.valueOf(n).getBytes()); } catch (Exception ignored) {}
+            }
+            if (n >= DriverCrashPolicy.LIMIT) {
+                File off = disabledDir(context);
                 deleteRecursive(off);
                 if (dir.renameTo(off)) {
-                    writeStatus(context, "disabled after two unclean exits. Re-import the ZIP to try again");
-                    return;
+                    return; // status() reports the disabled driver
                 }
-            } else {
-                writeStatus(context, "previous launch did not exit cleanly; trying again");
             }
         }
         if (!nativeLoaded) { writeStatus(context, "unavailable: libadrenotools is not in this build"); return; }
@@ -171,9 +177,63 @@ public final class AdrenoDriver {
 
     /** The game ended cleanly, so the driver did not crash it. */
     public static void markHealthy(Context context) {
-        attemptMarker(context).delete();
-        crashCount(context).delete();
+        markHandover(context);
         restoreClocks(context);
+    }
+
+    /**
+     * The game is about to be stopped and started again to load a save, which is not a crash. The GPU
+     * clocks stay as they are: the next game process wants the same ones.
+     */
+    public static void markHandover(Context context) {
+        attemptMarker(context).delete();
+        faultMarker(context).delete();
+        crashCount(context).delete();
+    }
+
+    /** The engine stopped with an error. It ends its own process, so the exit record alone would look harmless. */
+    public static void markFault(Context context) {
+        if (attemptMarker(context).exists()) {
+            try { faultMarker(context).createNewFile(); }
+            catch (IOException e) { Log.w(TAG, "could not record the engine error", e); }
+        }
+        restoreClocks(context);
+    }
+
+    private static boolean lastLaunchFailed(Context context) {
+        boolean fault = faultMarker(context).exists();
+        if (Build.VERSION.SDK_INT < 30) return DriverCrashPolicy.blamesDriver(fault, DriverCrashPolicy.NO_RECORD, 0);
+        long started = attemptMarker(context).lastModified();
+        String game = context.getPackageName() + ":game";
+        int reason = DriverCrashPolicy.NO_RECORD, status = 0;
+        try {
+            android.app.ActivityManager manager = context.getSystemService(android.app.ActivityManager.class);
+            // Newest first. File times may be cut to whole seconds, which only makes `started` earlier.
+            for (android.app.ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 16)) {
+                if (!game.equals(exit.getProcessName()) || exit.getTimestamp() < started) continue;
+                reason = exit.getReason();
+                status = exit.getStatus();
+                break;
+            }
+        } catch (RuntimeException e) { Log.w(TAG, "no exit records", e); }
+        boolean blame = DriverCrashPolicy.blamesDriver(fault, reason, status);
+        Log.i(TAG, "last launch: exit reason " + reason + ", status " + status + ", engine error " + fault + ", counted " + blame);
+        return blame;
+    }
+
+    /** A driver set aside after repeated crashes, still on disk. */
+    public static boolean isDisabled(Context context) {
+        return !isInstalled(context) && driverLibrary(disabledDir(context)) != null;
+    }
+
+    /** Puts a disabled driver back with a clean crash count, without importing its ZIP again. */
+    public static boolean reenable(Context context) {
+        if (!isDisabled(context)) return false;
+        deleteRecursive(driverDir(context));
+        if (!disabledDir(context).renameTo(driverDir(context))) return false;
+        markHandover(context);
+        statusFile(context).delete();
+        return true;
     }
 
     /**
@@ -194,10 +254,9 @@ public final class AdrenoDriver {
     private static native boolean nativeSetTurbo(boolean on);
 
     public static boolean clear(Context context) {
-        attemptMarker(context).delete();
-        crashCount(context).delete();
+        markHandover(context);
         statusFile(context).delete();
-        deleteRecursive(new File(context.getFilesDir(), DIR_NAME + ".disabled"));
+        deleteRecursive(disabledDir(context));
         return deleteRecursive(driverDir(context));
     }
 
@@ -259,10 +318,9 @@ public final class AdrenoDriver {
             }
             File dest = driverDir(context);
             deleteRecursive(dest);
-            attemptMarker(context).delete();
-            crashCount(context).delete(); // a fresh import starts with a clean crash count
+            markHandover(context); // a fresh import starts with a clean crash count
             statusFile(context).delete();
-            deleteRecursive(new File(context.getFilesDir(), DIR_NAME + ".disabled"));
+            deleteRecursive(disabledDir(context));
             if (!staging.renameTo(dest)) { deleteRecursive(staging); return false; }
             return true;
         } catch (Exception e) {

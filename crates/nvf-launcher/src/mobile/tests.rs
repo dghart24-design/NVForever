@@ -932,7 +932,7 @@ fn import_mod_surfaces_metadata_rollback_errors_and_still_attempts_both_files() 
 
 #[test]
 fn glob_match_handles_wildcards_and_case() {
-    use super::glob_match;
+    use super::sort::glob_match;
     assert!(glob_match("Bashed Patch*.esp", "Bashed Patch, 0.esp"));
     assert!(glob_match("bashed patch*.ESP", "Bashed Patch.esp"));
     assert!(glob_match("Strip Lights Region Fix - *.esp", "Strip Lights Region Fix - TTW.esp"));
@@ -940,4 +940,133 @@ fn glob_match_handles_wildcards_and_case() {
     assert!(!glob_match("Bashed Patch*.esp", "My Bashed Patch.esp"));
     assert!(glob_match("Placement Fixes.esm", "placement fixes.ESM"));
     assert!(!glob_match("Placement Fixes.esm", "Placement Fixes.esp"));
+}
+
+/// Writes a plugin whose header lists `masters`.
+fn write_plugin(path: PathBuf, masters: &[&str]) {
+    let mut data = Vec::new();
+    for master in masters {
+        data.extend(b"MAST");
+        data.extend((master.len() as u16 + 1).to_le_bytes());
+        data.extend(master.as_bytes());
+        data.push(0);
+        data.extend(b"DATA");
+        data.extend(8u16.to_le_bytes());
+        data.extend([0; 8]);
+    }
+    let mut record = b"TES4".to_vec();
+    record.extend((data.len() as u32).to_le_bytes());
+    record.extend([0; 16]);
+    record.extend(data);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, record).unwrap();
+}
+
+/// A fixture with a game selected.
+fn with_game() -> Fixture {
+    let fixture = Fixture::new();
+    let root = fixture.copy();
+    fixture.select(&root);
+    fixture
+}
+
+/// The plugin list as `*Name` for on and `Name` for off, without the game's own masters.
+fn plugin_lines(fixture: &Fixture) -> Vec<String> {
+    fixture.call(json!({"action": "mods"}))["data"]["entries"].as_array().unwrap().iter()
+        .map(|e| format!("{}{}", if e["active"] == true { "*" } else { "" }, e["name"].as_str().unwrap()))
+        .filter(|n| !super::is_official_plugin(n.trim_start_matches('*')))
+        .collect()
+}
+
+#[test]
+fn install_extracted_leaves_a_plugin_with_a_missing_master_off_and_warns() {
+    let fixture = with_game();
+    let src = fixture.0.join("src");
+    write_plugin(src.join("Data/Needs.esp"), &["FalloutNV.esm", "Absent.esm"]);
+    write_plugin(src.join("Data/Fine.esp"), &["FalloutNV.esm"]);
+    let reply = fixture.call(json!({"action": "install_extracted", "path": src, "name": "Pack"}));
+    assert_eq!(reply["data"]["warnings"], json!([{"plugin": "Needs.esp", "missing": ["Absent.esm"]}]));
+    assert_eq!(plugin_lines(&fixture), ["*Fine.esp", "Needs.esp"]);
+}
+
+#[test]
+fn install_extracted_asks_before_replacing_and_replaces_in_place() {
+    let fixture = with_game();
+    let (v1, v2) = (fixture.0.join("v1"), fixture.0.join("v2"));
+    write_plugin(v1.join("A.esp"), &["FalloutNV.esm"]);
+    write_plugin(v1.join("Dropped.esp"), &["FalloutNV.esm"]);
+    fs::create_dir_all(v1.join("textures")).unwrap();
+    fs::write(v1.join("textures/old.dds"), "old").unwrap();
+    write_plugin(v2.join("A.esp"), &["FalloutNV.esm"]);
+    let install = |path: &Path, existing: Value| fixture.call(json!({"action": "install_extracted", "path": path, "name": "Mod", "existing": existing}));
+    let names = || fixture.call(json!({"action": "mods"}))["data"]["installed"].as_array().unwrap().iter()
+        .map(|m| m["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let mods = EngineHome::new(fixture.home()).mods();
+
+    assert_eq!(install(&v1, Value::Null)["data"]["installed"], "Mod");
+    assert_eq!(install(&v2, Value::Null)["data"], json!({"exists": "Mod"}));
+    assert!(mods.join("Mod/textures/old.dds").is_file());
+    assert_eq!(install(&v2, json!("replace"))["data"]["installed"], "Mod");
+    assert!(!mods.join("Mod/textures/old.dds").exists());
+    assert_eq!(names(), ["Mod"]);
+    assert_eq!(plugin_lines(&fixture), ["*A.esp"]);
+    assert_eq!(install(&v1, json!("keep_both"))["data"]["installed"], "Mod (2)");
+    assert_eq!(names(), ["Mod", "Mod (2)"]);
+}
+
+#[test]
+fn uninstall_drops_plugin_lines_unless_another_mod_has_the_plugin() {
+    let fixture = with_game();
+    let (a, b) = (fixture.0.join("a"), fixture.0.join("b"));
+    write_plugin(a.join("Base.esm"), &["FalloutNV.esm"]);
+    write_plugin(a.join("Shared.esp"), &["FalloutNV.esm"]);
+    write_plugin(b.join("Shared.esp"), &["FalloutNV.esm"]);
+    write_plugin(b.join("Child.esp"), &["FalloutNV.esm", "Base.esm"]);
+    fixture.call(json!({"action": "install_extracted", "path": a, "name": "A"}));
+    fixture.call(json!({"action": "install_extracted", "path": b, "name": "B"}));
+    assert_eq!(fixture.call(json!({"action": "uninstall_mod", "name": "A"}))["data"]["removed"], "A");
+    let mut lines = plugin_lines(&fixture);
+    lines.sort();
+    assert_eq!(lines, ["*Child.esp", "*Shared.esp"]);
+    let entries = fixture.call(json!({"action": "mods"}))["data"]["entries"].clone();
+    let child = entries.as_array().unwrap().iter().find(|e| e["name"] == "Child.esp").unwrap();
+    assert_eq!(child["missingMasters"], json!(["Base.esm"]));
+}
+
+#[test]
+fn sort_plugins_keeps_masters_first_and_the_on_off_state() {
+    let fixture = with_game();
+    let src = fixture.0.join("src");
+    write_plugin(src.join("jsawyer.esp"), &["FalloutNV.esm"]);
+    write_plugin(src.join("JSawyer - EVE.esp"), &["FalloutNV.esm", "jsawyer.esp"]);
+    write_plugin(src.join("TTWOptions.esp"), &["FalloutNV.esm"]);
+    fixture.call(json!({"action": "install_extracted", "path": src, "name": "Pack"}));
+    let home = EngineHome::new(fixture.home());
+    fs::write(home.plugins_file(), "*FalloutNV.esm\njsawyer.esp\n*JSawyer - EVE.esp\n*TTWOptions.esp\n").unwrap();
+    assert!(fixture.call(json!({"action": "sort_plugins"}))["error"].is_null());
+    assert_eq!(plugin_lines(&fixture), ["*TTWOptions.esp", "jsawyer.esp", "*JSawyer - EVE.esp"]);
+}
+
+fn sort_names(input: &[(&str, &[&str])]) -> Vec<String> {
+    let names: Vec<String> = input.iter().map(|(n, _)| n.to_string()).collect();
+    let masters: Vec<Vec<String>> = input.iter().map(|(_, m)| m.iter().map(|s| s.to_string()).collect()).collect();
+    super::sort::sorted(&names, &masters).into_iter().map(|i| names[i].clone()).collect()
+}
+
+#[test]
+fn sort_order_is_stable_groups_masters_and_drops_rules_that_conflict() {
+    // Nothing to fix: nothing moves.
+    assert_eq!(sort_names(&[("FalloutNV.esm", &[]), ("Z.esm", &[]), ("B.esp", &[]), ("A.esp", &[])]),
+        ["FalloutNV.esm", "Z.esm", "B.esp", "A.esp"]);
+    // `FNV_Optimization.esm` has a rule naming an .esp: a master file is not moved behind it.
+    assert_eq!(sort_names(&[("OliverSwanickFollower.esp", &[]), ("FNV_Optimization.esm", &[]), ("FalloutNV.esm", &[])]),
+        ["FalloutNV.esm", "FNV_Optimization.esm", "OliverSwanickFollower.esp"]);
+    // The rule "Weathers Revised after Perfect Skies" loses to the master list.
+    assert_eq!(sort_names(&[("Perfect Skies.esp", &["Weathers Revised.esp"]), ("Weathers Revised.esp", &[])]),
+        ["Weathers Revised.esp", "Perfect Skies.esp"]);
+    // Plugins that name each other as masters are all kept.
+    assert_eq!(sort_names(&[("A.esp", &["B.esp"]), ("B.esp", &["A.esp"])]).len(), 2);
+    // An unlisted master changes nothing, and sorting twice changes nothing more.
+    let once = sort_names(&[("C.esp", &["Gone.esm", "D.esp"]), ("D.esp", &[]), ("Bashed Patch, 0.esp", &[]), ("MergedPatch.esp", &[])]);
+    assert_eq!(once, ["D.esp", "C.esp", "MergedPatch.esp", "Bashed Patch, 0.esp"]);
 }
